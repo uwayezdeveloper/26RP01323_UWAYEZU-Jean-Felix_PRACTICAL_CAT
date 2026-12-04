@@ -567,6 +567,8 @@ function createMysqlStore(connectionString) {
     waitForConnections: true,
     queueLimit: 20,
     ssl: tlsOptions,
+    allowPublicKeyRetrieval: process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL === 'true'
+      && ['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname),
   });
   return new MysqlStore(pool, decodeURIComponent(parsed.pathname.slice(1)));
 }

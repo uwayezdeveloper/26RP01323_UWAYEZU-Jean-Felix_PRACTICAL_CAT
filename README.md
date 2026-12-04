@@ -67,6 +67,8 @@ docker pull uwayezdeveloper/veterinary-connect:latest
 
 Kubernetes pulls and runs this container image; Kubernetes manifests and cluster resources are not stored in Docker Hub. After the image is published, a Kubernetes cluster can use the image reference in `k8s/04-deployment.yaml`.
 
+The CI job enables MySQL public-key retrieval only for its disposable database on loopback; the application rejects that option for remote hosts. Use `DB_CA_PATH` with a trusted CA certificate for TLS when connecting to a remote MySQL server.
+
 Run the same suite against the isolated `connect_test` database:
 
 ```bash
