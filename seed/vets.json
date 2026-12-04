@@ -1,0 +1,32 @@
+[
+  {
+    "name": "Dr. Aline Mukamana",
+    "district": "Gakenke",
+    "phone": "+250788000101",
+    "active": true
+  },
+  {
+    "name": "Dr. Eric Ndayisaba",
+    "district": "Gakenke",
+    "phone": "+250788000102",
+    "active": true
+  },
+  {
+    "name": "Dr. Claire Uwimana",
+    "district": "Musanze",
+    "phone": "+250788000201",
+    "active": true
+  },
+  {
+    "name": "Dr. Jean Bosco Habimana",
+    "district": "Musanze",
+    "phone": "+250788000202",
+    "active": true
+  },
+  {
+    "name": "Dr. Diane Uwamahoro",
+    "district": "Burera",
+    "phone": "+250788000301",
+    "active": true
+  }
+]

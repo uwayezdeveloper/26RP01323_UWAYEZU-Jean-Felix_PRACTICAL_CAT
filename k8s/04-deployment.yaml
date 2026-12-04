@@ -1,0 +1,141 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: connect
+  namespace: connect
+  labels:
+    app: connect
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: connect
+  template:
+    metadata:
+      labels:
+        app: connect
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: wait-for-mysql
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z connect-mysql 3306; do echo "waiting for MySQL"; sleep 2; done
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: app
+          image: rwanda-connect:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: APP_ENV
+              valueFrom:
+                configMapKeyRef:
+                  name: connect-config
+                  key: APP_ENV
+            - name: PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: connect-config
+                  key: PORT
+            - name: DB_POOL_SIZE
+              valueFrom:
+                configMapKeyRef:
+                  name: connect-config
+                  key: DB_POOL_SIZE
+            - name: DB_CA_PATH
+              value: /run/secrets/mysql-ca.pem
+            - name: MYSQL_DATABASE
+              valueFrom:
+                configMapKeyRef:
+                  name: connect-config
+                  key: MYSQL_DATABASE
+            - name: MYSQL_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: connect-config
+                  key: MYSQL_USER
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: connect-secret
+                  key: MYSQL_PASSWORD
+            - name: DATABASE_URL
+              value: "mysql://$(MYSQL_USER):$(MYSQL_PASSWORD)@connect-mysql:3306/$(MYSQL_DATABASE)"
+            - name: VET_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: connect-secret
+                  key: VET_API_TOKEN
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: mysql-tls
+              mountPath: /run/secrets/mysql-ca.pem
+              subPath: ca.pem
+              readOnly: true
+      automountServiceAccountToken: false
+      volumes:
+        - name: mysql-tls
+          secret:
+            secretName: connect-db-tls
+            items:
+              - key: ca.pem
+                path: ca.pem

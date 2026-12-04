@@ -1,0 +1,40 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+  color: #19332a;
+  background: #f3f6f2;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+.site-header { display: flex; justify-content: space-between; align-items: center; padding: 1rem max(1.25rem, calc((100% - 900px) / 2)); background: #135c42; color: white; }
+.brand { color: white; font-size: 1.3rem; font-weight: 800; text-decoration: none; }
+.brand span { color: #c1e7a5; }
+.site-header p { margin: 0; font-size: .9rem; }
+main { width: min(900px, calc(100% - 2rem)); margin: 2rem auto; }
+.intro { padding: 1rem .25rem 1.5rem; }
+.eyebrow { color: #26714e; font-weight: 700; letter-spacing: .08em; font-size: .8rem; }
+h1 { max-width: 650px; margin: .4rem 0; font-size: clamp(2rem, 6vw, 3.2rem); line-height: 1.08; }
+.intro > p:last-child { max-width: 650px; line-height: 1.6; color: #52665c; }
+.panel { background: white; border: 1px solid #dce5dc; border-radius: 12px; padding: 1.25rem; margin: 1rem 0; box-shadow: 0 4px 16px #163c1710; }
+h2 { margin-top: 0; }
+form#request-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+label { display: grid; gap: .4rem; font-weight: 650; font-size: .92rem; }
+input, select, textarea { width: 100%; padding: .7rem; border: 1px solid #b9c9bc; border-radius: 7px; background: white; color: inherit; font: inherit; }
+.wide { grid-column: 1 / -1; }
+button { justify-self: start; padding: .75rem 1.1rem; border: 0; border-radius: 7px; background: #135c42; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+.secondary { background: #e4eee6; color: #135c42; }
+#form-message { min-height: 1.5rem; font-weight: 650; }
+.lookup { display: flex; align-items: end; gap: .75rem; }
+.lookup label { flex: 1; }
+.request-list { padding: 0; list-style: none; }
+.request-list li { border-top: 1px solid #e1e9e1; padding: .8rem 0; }
+footer { width: min(900px, calc(100% - 2rem)); margin: 2rem auto; color: #617267; font-size: .85rem; }
+@media (max-width: 600px) {
+  main { margin-top: 1rem; }
+  form#request-form { grid-template-columns: 1fr; }
+  .wide { grid-column: auto; }
+  .lookup { align-items: stretch; flex-direction: column; }
+}

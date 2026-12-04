@@ -1,0 +1,12 @@
+.git
+.github
+node_modules
+runtime-data
+logs
+backups
+k8s
+scripts
+tests
+.env
+.env.*
+*.log

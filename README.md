@@ -1,0 +1,145 @@
+# Rwanda Connect
+
+Rwanda Connect is a DevOps demonstration for TWITEZE IMBERE CO-OPERATIVE in Gakenke. It gives livestock farmers a mobile-friendly web app for requesting veterinary support, including an offline queue that syncs through an idempotent API when connectivity returns. New requests are assigned to the least-busy active veterinarian in the selected district.
+
+This is a classroom prototype, not a medical or production service. Use fictional data only and do not expose it directly to the public internet.
+
+## Architecture
+
+```text
+Farmer browser / offline service worker
+             |
+        HTTP :3000
+             |
+      Node.js API (non-root)
+             |
+   private Docker/Kubernetes network
+             |
+       MySQL 8.4 + PVC
+```
+
+The API uses Node.js built-ins and `mysql2`. Without `DATABASE_URL`, it uses a private JSON file store for local functional tests. Docker Compose and Kubernetes use MySQL. The MySQL port is not published to the host. A veterinarian update requires the `x-api-token` header.
+
+## Local development and functional tests
+
+```bash
+npm install
+npm test
+```
+
+The 12 tests use temporary file-backed state and do not change production data. Local port 3000 may already be in use; run the file-backed app on another port:
+
+```bash
+PORT=3001 node src/server.js
+```
+
+In another terminal:
+
+```bash
+curl -sS http://127.0.0.1:3001/health
+curl -sS http://127.0.0.1:3001/ready
+curl -sS 'http://127.0.0.1:3001/api/vets?district=Gakenke'
+```
+
+## Docker Compose with MySQL
+
+Generate private local credentials, build the image, and start the application and database:
+
+```bash
+./scripts/create_env.sh
+./scripts/create_tls.sh
+docker compose up --build -d
+docker compose ps
+curl -sS http://127.0.0.1:8080/health
+curl -sS http://127.0.0.1:8080/ready
+```
+
+The web endpoint is bound to loopback (`127.0.0.1:8080`). MySQL has no published host port and the application/data services use the private `connect-net` bridge. The named MySQL volume persists across normal container restarts. Do not use `docker compose down -v` unless you intentionally want to erase the database volume.
+
+Run the same suite against the isolated `connect_test` database:
+
+```bash
+docker compose --profile test run --build --rm test
+```
+
+The test runner refuses to reset a database unless its name ends in `_test`. If the MySQL volume was initialized before `db/10-create-test-database.sql` was mounted, create the isolated test database once:
+
+```bash
+docker compose exec -T db sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "CREATE DATABASE IF NOT EXISTS connect_test; GRANT ALL PRIVILEGES ON connect_test.* TO '\''connect_app'\''@'\''%'\'';"'
+```
+
+## API examples
+
+```bash
+curl -sS -X POST http://127.0.0.1:8080/api/requests \
+  -H 'content-type: application/json' \
+  -d '{"farmerName":"Demo Farmer","phone":"0788000100","district":"Gakenke","animalType":"Goat","symptoms":"Coughing","urgency":"high"}'
+```
+
+Vet status changes are protected by a token. Load it from the private environment file without printing it:
+
+```bash
+set -a
+source .env
+set +a
+curl -sS -X PATCH http://127.0.0.1:8080/api/requests/REQUEST_UUID \
+  -H "x-api-token: $VET_API_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"status":"resolved","vetAdvice":"Demo advice"}'
+```
+
+Other endpoints: `GET /api/vets?district=Gakenke`, `GET /api/requests?phone=...`, `POST /api/sync`, `GET /api/stats`, and `GET /metrics`.
+
+## Linux and networking practice
+
+The scripts under `scripts/` are evidenceable, repeatable utilities. `setup_users.sh` and `setup_directories.sh` require root and create lab accounts/directories on the machine where run. Review them first and use a disposable Ubuntu VM. The sample Netplan file under `deploy/` is for a VirtualBox VM with a host-only adapter; do not apply it in WSL or before confirming interface names. Test network changes with `netplan try` before applying them.
+
+```bash
+./scripts/network_check.sh http://127.0.0.1:8080/health
+./scripts/healthcheck.sh http://127.0.0.1:8080
+./scripts/load_test.sh http://127.0.0.1:8080 1000 20
+```
+
+`healthcheck.sh` checks the systemd, Compose, and Kubernetes URLs by default. Pass only the target URLs that are running, or override `SYSTEMD_URL`, `DOCKER_URL`, or `KUBERNETES_URL`; a failed check is returned as a non-zero exit status. `backup_mysql.sh` requires a local `mysqldump` client and explicitly supplied database credentials.
+
+The `deploy/connect.service` unit is a template for an Ubuntu VM with MySQL installed on loopback. `deploy/connect.env.example` is a template only; copy it to a root-readable environment file and replace every placeholder before enabling the unit. This unit is not installed by Docker Compose.
+
+On a disposable Ubuntu VM, run `setup_users.sh`, configure MySQL and create the protected `/opt/connect/config/connect.env`, then use `sudo -A ./scripts/install_systemd.sh`. Test SSH changes with `sshd -t` and retain an active session before restarting SSH; the sample `deploy/ssh-hardening.conf.example` is not installed automatically.
+
+## Kubernetes on Minikube
+
+Install Docker, `kubectl`, and Minikube using the official installation instructions for your host. Confirm that Docker has enough resources for a 3 GiB Minikube cluster and that the cluster CIDR does not overlap your host or Docker networks. Then:
+
+```bash
+./scripts/k8s_deploy.sh
+kubectl -n connect get all,pvc -o wide
+curl -sS "http://$(minikube ip -p connect):30080/health"
+kubectl -n connect scale deployment/connect --replicas=4
+kubectl -n connect rollout status deployment/connect
+kubectl -n connect scale deployment/connect --replicas=2
+```
+
+The script creates the Kubernetes Secret from `.env` at deploy time; no credential values are committed in YAML. The Kubernetes deployment uses a MySQL StatefulSet with a persistent claim, two app replicas, probes, resource limits, restricted security contexts, a NodePort Service, and an HPA. Minikube's node IP may not be reachable from the host in every WSL setup; use `kubectl -n connect port-forward --address 127.0.0.1 service/connect-service 30081:80` when needed, then test `http://127.0.0.1:30081`.
+
+## Git and evidence
+
+Initialize the local repository and make short, meaningful commits. Configure a Git identity locally before the first commit:
+
+```bash
+git init -b main
+git config user.name "Jean Felix UWAYEZU"
+git config user.email "YOUR_GITHUB_EMAIL"
+git add .
+git commit -m "feat: build Rwanda Connect service and DevOps deployment"
+git switch -c develop
+git log --oneline --graph --all
+```
+
+Add your GitHub remote only after confirming the repository URL and access:
+
+```bash
+git remote add origin YOUR_REPOSITORY_URL
+git remote -v
+```
+
+Capture screenshots from your own terminal after running each command successfully. Do not paste example outputs or report text as evidence for an operation you have not actually run. In particular, a WSL terminal does not prove a VirtualBox static IP or an active Minikube deployment.

@@ -1,0 +1,24 @@
+[Unit]
+Description=Rwanda Connect veterinary support service
+After=network-online.target mysql.service
+Wants=network-online.target
+Requires=mysql.service
+
+[Service]
+Type=simple
+User=connect_svc
+Group=connect-app
+WorkingDirectory=/opt/connect/app
+EnvironmentFile=/opt/connect/config/connect.env
+ExecStart=/usr/bin/node src/server.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/connect/runtime-data /opt/connect/logs
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

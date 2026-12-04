@@ -1,0 +1,100 @@
+services:
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-connect}
+      MYSQL_USER: ${MYSQL_USER:-connect_app}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./db/10-create-test-database.sql:/docker-entrypoint-initdb.d/10-create-test-database.sql:ro
+      - ./local-secrets/ca.pem:/etc/mysql/certs/ca.pem:ro
+      - ./local-secrets/server-cert.pem:/etc/mysql/certs/server-cert.pem:ro
+      - ./local-secrets/server-key.pem:/etc/mysql/certs/server-key.pem:ro
+    command:
+      - --require_secure_transport=ON
+      - --ssl-ca=/etc/mysql/certs/ca.pem
+      - --ssl-cert=/etc/mysql/certs/server-cert.pem
+      - --ssl-key=/etc/mysql/certs/server-key.pem
+    networks:
+      - connect-net
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
+  app:
+    build:
+      context: .
+    image: rwanda-connect:1.0.0
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:3000"
+    environment:
+      APP_ENV: docker-compose
+      PORT: "3000"
+      DB_POOL_SIZE: "5"
+      DB_CA_PATH: /run/secrets/mysql-ca.pem
+      DATABASE_URL: mysql://${MYSQL_USER:-connect_app}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@db:3306/${MYSQL_DATABASE:-connect}
+      VET_API_TOKEN: ${VET_API_TOKEN:?Set VET_API_TOKEN in .env}
+    volumes:
+      - ./local-secrets/ca.pem:/run/secrets/mysql-ca.pem:ro
+    networks:
+      - connect-edge
+      - connect-net
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+
+  test:
+    profiles: ["test"]
+    build:
+      context: .
+      target: test
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["npm", "run", "test:mysql"]
+    environment:
+      TEST_DATABASE_URL: mysql://${MYSQL_USER:-connect_app}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@db:3306/connect_test
+      VET_API_TOKEN: ci-test-token
+      DB_CA_PATH: /run/secrets/mysql-ca.pem
+    networks:
+      - connect-net
+    volumes:
+      - ./local-secrets/ca.pem:/run/secrets/mysql-ca.pem:ro
+
+volumes:
+  mysql-data:
+
+networks:
+  connect-edge:
+    name: connect-edge
+    driver: bridge
+  connect-net:
+    name: connect-net
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

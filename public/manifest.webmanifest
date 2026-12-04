@@ -1,0 +1,9 @@
+{
+  "name": "Connect Rwanda",
+  "short_name": "Connect",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3f6f2",
+  "theme_color": "#135c42",
+  "description": "Offline-capable livestock veterinary support requests"
+}

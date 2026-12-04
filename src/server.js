@@ -1,0 +1,251 @@
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const { createFileStore, createMysqlStore } = require('./store');
+
+const VERSION = '1.0.0';
+const PORT = Number(process.env.PORT || 3000);
+const MAX_BODY_BYTES = 32 * 1024;
+const URGENCIES = new Set(['low', 'normal', 'high', 'emergency']);
+const STATUSES = new Set(['in_progress', 'resolved', 'cancelled']);
+const STATIC_FILES = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/sw.js', ['sw.js', 'text/javascript; charset=utf-8']],
+  ['/style.css', ['style.css', 'text/css; charset=utf-8']],
+  ['/manifest.webmanifest', ['manifest.webmanifest', 'application/manifest+json']],
+]);
+const counters = new Map();
+
+function sendJson(response, status, body) {
+  const data = JSON.stringify(body);
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(data),
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  response.end(data);
+}
+
+function recordRequest(method, status) {
+  const key = `${method} ${status}`;
+  counters.set(key, (counters.get(key) || 0) + 1);
+}
+
+async function readJson(request) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) {
+      const error = new Error('Request body is too large');
+      error.statusCode = 413;
+      throw error;
+    }
+    chunks.push(chunk);
+  }
+  if (chunks.length === 0) return {};
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    const error = new Error('Request body must be valid JSON');
+    error.statusCode = 400;
+    throw error;
+  }
+}
+
+function validateRequest(value, requireClientId = false) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Request must be a JSON object';
+  const fields = ['farmerName', 'phone', 'district', 'animalType', 'symptoms', 'urgency'];
+  for (const field of fields) {
+    if (typeof value[field] !== 'string' || value[field].trim() === '') return `${field} is required`;
+  }
+  if (value.farmerName.length > 120 || value.animalType.length > 40 || value.symptoms.length > 2000) {
+    return 'One or more fields exceed the allowed length';
+  }
+  if (!/^\+?[0-9]{9,15}$/.test(value.phone)) return 'phone must contain 9 to 15 digits, optionally prefixed by +';
+  if (!/^[\p{L} .'-]{2,80}$/u.test(value.district)) return 'district contains unsupported characters';
+  if (!URGENCIES.has(value.urgency)) return 'urgency must be low, normal, high or emergency';
+  if (requireClientId && (typeof value.clientId !== 'string' || !/^[0-9a-f-]{36}$/i.test(value.clientId))) {
+    return 'clientId must be a UUID';
+  }
+  if (value.clientId !== undefined && !/^[0-9a-f-]{36}$/i.test(value.clientId)) return 'clientId must be a UUID';
+  return null;
+}
+
+function createHandler({ store, token = process.env.VET_API_TOKEN, environment = process.env.APP_ENV || 'local' }) {
+  if (!store) throw new Error('A data store must be provided');
+
+  return async (request, response) => {
+    let status = 500;
+    try {
+      const pathname = new URL(request.url, 'http://localhost').pathname;
+      if (request.method === 'GET' && pathname === '/health') {
+        status = 200;
+        return sendJson(response, status, {
+          status: 'ok',
+          service: 'rwanda-connect',
+          version: VERSION,
+          database: store.kind || 'file',
+          environment,
+          hostname: os.hostname(),
+        });
+      }
+      if (request.method === 'GET' && pathname === '/ready') {
+        try {
+          const ready = await store.ready();
+          status = ready ? 200 : 503;
+          return sendJson(response, status, { ready, database: store.kind || 'file' });
+        } catch (error) {
+          console.error(JSON.stringify({ level: 'error', message: `readiness check failed: ${error.message}` }));
+          status = 503;
+          return sendJson(response, status, { ready: false, database: store.kind || 'file' });
+        }
+      }
+      if (request.method === 'GET' && pathname === '/metrics') {
+        status = 200;
+        response.writeHead(status, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' });
+        const lines = [
+          '# HELP connect_http_requests_total HTTP requests by method and status.',
+          '# TYPE connect_http_requests_total counter',
+          ...Array.from(counters, ([key, value]) => {
+            const [method, code] = key.split(' ');
+            return `connect_http_requests_total{method="${method}",status="${code}"} ${value}`;
+          }),
+        ];
+        response.end(`${lines.join('\n')}\n`);
+        return;
+      }
+      if (request.method === 'GET' && pathname === '/api/vets') {
+        const district = new URL(request.url, 'http://localhost').searchParams.get('district') || undefined;
+        status = 200;
+        return sendJson(response, status, { vets: await store.listVets(district) });
+      }
+      if (request.method === 'GET' && pathname === '/api/requests') {
+        const phone = new URL(request.url, 'http://localhost').searchParams.get('phone') || undefined;
+        status = 200;
+        return sendJson(response, status, { requests: await store.listRequests(phone) });
+      }
+      if (request.method === 'GET' && pathname === '/api/stats') {
+        status = 200;
+        return sendJson(response, status, await store.stats());
+      }
+      if (request.method === 'POST' && (pathname === '/api/requests' || pathname === '/api/sync')) {
+        const value = await readJson(request);
+        const sync = pathname === '/api/sync';
+        const values = sync ? (Array.isArray(value.requests) ? value.requests : [value]) : [value];
+        if (values.length < 1 || values.length > 50) {
+          status = 400;
+          return sendJson(response, status, { error: 'A sync batch must contain between 1 and 50 requests' });
+        }
+        const results = [];
+        for (const entry of values) {
+          const validationError = validateRequest(entry, sync);
+          if (validationError) {
+            status = 400;
+            return sendJson(response, status, { error: validationError });
+          }
+          const result = await store.createRequest(entry);
+          if (!result) {
+            status = 422;
+            return sendJson(response, status, { error: `No available veterinarian in ${entry.district}` });
+          }
+          results.push(result);
+        }
+        status = sync ? 200 : (results[0].duplicate ? 200 : 201);
+        return sendJson(response, status, sync
+          ? { synced: results.filter((item) => !item.duplicate).length, duplicates: results.filter((item) => item.duplicate).length, requests: results.map((item) => item.request) }
+          : { ...results[0] });
+      }
+      const requestMatch = pathname.match(/^\/api\/requests\/([0-9a-f-]{36})$/i);
+      if (request.method === 'PATCH' && requestMatch) {
+        if (!token || request.headers['x-api-token'] !== token) {
+          status = 401;
+          return sendJson(response, status, { error: 'Valid veterinarian API token required' });
+        }
+        const update = await readJson(request);
+        if (!STATUSES.has(update.status)) {
+          status = 400;
+          return sendJson(response, status, { error: 'status must be in_progress, resolved or cancelled' });
+        }
+        if (update.vetAdvice !== undefined && (typeof update.vetAdvice !== 'string' || update.vetAdvice.length > 2000)) {
+          status = 400;
+          return sendJson(response, status, { error: 'vetAdvice must be a string of at most 2000 characters' });
+        }
+        const updated = await store.updateRequest(requestMatch[1], update);
+        status = updated ? 200 : 404;
+        return sendJson(response, status, updated || { error: 'Request not found' });
+      }
+      if (request.method === 'GET' && STATIC_FILES.has(pathname)) {
+        const [filename, contentType] = STATIC_FILES.get(pathname);
+        const filePath = path.join(__dirname, '..', 'public', filename);
+        const data = await fs.readFile(filePath);
+        status = 200;
+        response.writeHead(status, {
+          'content-type': contentType,
+          'content-length': data.length,
+          'x-content-type-options': 'nosniff',
+          'cache-control': pathname === '/sw.js' ? 'no-cache' : 'public, max-age=300',
+        });
+        response.end(data);
+        return;
+      }
+      status = 404;
+      sendJson(response, status, { error: 'Not found' });
+    } catch (error) {
+      status = error.statusCode || 500;
+      if (status >= 500) console.error(JSON.stringify({ level: 'error', message: error.message }));
+      sendJson(response, status, { error: status >= 500 ? 'Internal server error' : error.message });
+    } finally {
+      recordRequest(request.method, status);
+    }
+  };
+}
+
+function createServer(options = {}) {
+  const store = options.store || (process.env.DATABASE_URL
+    ? createMysqlStore(process.env.DATABASE_URL)
+    : createFileStore());
+  const server = http.createServer(createHandler({ ...options, store }));
+  server.store = store;
+  return server;
+}
+
+async function start() {
+  const server = createServer();
+  await server.store.init();
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(JSON.stringify({
+      level: 'info',
+      message: 'server listening',
+      port: PORT,
+      database: process.env.DATABASE_URL ? 'mysql' : 'file',
+      version: VERSION,
+      hostname: os.hostname(),
+    }));
+  });
+  const stop = async () => {
+    server.close(async (error) => {
+      await server.store.close();
+      if (error) {
+        console.error(error);
+        process.exitCode = 1;
+      }
+    });
+  };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+}
+
+if (require.main === module) {
+  start().catch((error) => {
+    console.error(JSON.stringify({ level: 'fatal', message: error.message }));
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { createHandler, createServer };

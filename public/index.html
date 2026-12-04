@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#135c42">
+    <title>Connect | Veterinary help for your livestock</title>
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="stylesheet" href="/style.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="/">Connect<span>RW</span></a>
+      <p id="network-status" role="status">Checking connection…</p>
+    </header>
+    <main>
+      <section class="intro">
+        <p class="eyebrow">TWITEZE IMBERE CO-OPERATIVE</p>
+        <h1>Veterinary help, closer to your farm.</h1>
+        <p>Send a livestock health request to a veterinarian serving your district. Your request can be saved on this device when you are offline.</p>
+      </section>
+      <section class="panel">
+        <h2>Request veterinary support</h2>
+        <form id="request-form">
+          <label>Farmer name<input name="farmerName" autocomplete="name" required maxlength="120"></label>
+          <label>Phone number<input name="phone" type="tel" inputmode="tel" placeholder="0788123456" required></label>
+          <label>District<select name="district" required>
+            <option value="">Choose a district</option>
+            <option>Gakenke</option><option>Musanze</option><option>Burera</option>
+          </select></label>
+          <label>Animal type<select name="animalType" required>
+            <option value="">Choose an animal</option>
+            <option>Cow</option><option>Goat</option><option>Sheep</option>
+            <option>Pig</option><option>Poultry</option><option>Rabbit</option>
+          </select></label>
+          <label>Urgency<select name="urgency" required>
+            <option value="normal">Normal</option><option value="low">Low</option>
+            <option value="high">High</option><option value="emergency">Emergency</option>
+          </select></label>
+          <label class="wide">Symptoms<textarea name="symptoms" rows="4" required maxlength="2000"></textarea></label>
+          <button type="submit">Send request</button>
+        </form>
+        <p id="form-message" role="status" aria-live="polite"></p>
+      </section>
+      <section class="panel">
+        <h2>My requests</h2>
+        <form id="lookup-form" class="lookup">
+          <label>Phone number<input name="phone" type="tel" required></label>
+          <button type="submit" class="secondary">Find requests</button>
+        </form>
+        <ul id="request-list" class="request-list"></ul>
+      </section>
+    </main>
+    <footer><p>Connect is a demonstration service. In an emergency, contact your local veterinary office directly.</p></footer>
+    <script src="/app.js" defer></script>
+  </body>
+</html>
