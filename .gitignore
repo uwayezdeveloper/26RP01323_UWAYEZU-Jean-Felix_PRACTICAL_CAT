@@ -8,3 +8,5 @@ backups/
 local-secrets/
 *.log
 .DS_Store
+/veterinary-connect.tar
+/veterinary-connect.tar.sha256

@@ -48,8 +48,8 @@ kubectl -n connect create secret generic connect-db-tls \
     --from-file=server-key.pem=local-secrets/server-key.pem \
     --dry-run=client -o yaml | kubectl apply -f -
 
-docker build -t uwayezerdeveloper/veterinary-connect:latest .
-minikube image load uwayezerdeveloper/veterinary-connect:latest -p connect
+docker build -t uwayezdeveloper/veterinary-connect:latest .
+minikube image load uwayezdeveloper/veterinary-connect:latest -p connect
 kubectl apply -f k8s/03-mysql.yaml
 kubectl -n connect rollout status statefulset/connect-mysql --timeout=300s
 kubectl apply -f k8s/04-deployment.yaml
