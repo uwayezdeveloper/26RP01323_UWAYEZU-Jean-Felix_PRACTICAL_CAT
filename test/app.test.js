@@ -24,6 +24,7 @@ let base;
 let directory;
 let store;
 let farmerCookie;
+let adminCookie;
 
 before(async () => {
   if (process.env.TEST_MYSQL_REQUIRED && !process.env.TEST_DATABASE_URL) {
@@ -51,6 +52,17 @@ before(async () => {
   const token = randomBytes(32).toString('base64url');
   await store.createSession(hashSessionToken(token), farmer.id, Date.now() + 60_000);
   farmerCookie = `connect_session=${token}`;
+  const admin = await store.createUser({
+    fullName: 'Test Administrator',
+    email: `admin-test-${Date.now()}@example.test`,
+    phone: '',
+    district: '',
+    role: 'admin',
+    passwordHash: await createPasswordHash('test-only-admin-password'),
+  });
+  const adminToken = randomBytes(32).toString('base64url');
+  await store.createSession(hashSessionToken(adminToken), admin.id, Date.now() + 60_000);
+  adminCookie = `connect_session=${adminToken}`;
 });
 
 after(async () => {
@@ -265,6 +277,153 @@ test('account registration rejects weak passwords and duplicate email addresses'
   });
   assert.equal(first.response.status, 201);
   assert.equal(duplicate.response.status, 409);
+
+  const publicAdmin = await request('/api/auth/register', {
+    method: 'POST',
+    unauthenticated: true,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...valid, email: `public-admin-${Date.now()}@example.test`, role: 'admin' }),
+  });
+  assert.equal(publicAdmin.response.status, 400);
+  assert.match(publicAdmin.body.error, /Choose farmer or veterinarian/);
+});
+
+test('veterinarian applications stay pending until an administrator approves them', async () => {
+  const credentials = {
+    fullName: 'Test Veterinarian',
+    email: `vet-approval-${Date.now()}@example.test`,
+    phone: '0788123460',
+    district: 'Gakenke',
+    password: 'secure-vet-passphrase-2026',
+    role: 'veterinarian',
+    documentMime: 'application/pdf',
+    documentData: Buffer.from('%PDF-1.4\nQualification evidence\n%%EOF').toString('base64'),
+  };
+  const submitted = await request('/api/auth/register', {
+    method: 'POST',
+    unauthenticated: true,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(credentials),
+  });
+  assert.equal(submitted.response.status, 202);
+  assert.equal(submitted.body.user.role, 'veterinarian');
+  assert.equal(submitted.body.user.vetStatus, 'pending');
+  assert.equal(submitted.response.headers.get('set-cookie'), null);
+
+  const pendingLogin = await request('/api/auth/login', {
+    method: 'POST',
+    unauthenticated: true,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: credentials.email, password: credentials.password }),
+  });
+  assert.equal(pendingLogin.response.status, 403);
+  assert.match(pendingLogin.body.error, /awaiting administrator review/);
+
+  const farmerQueue = await request('/api/admin/vet-applications', {
+    headers: { cookie: farmerCookie },
+  });
+  const adminQueue = await request('/api/admin/vet-applications', {
+    headers: { cookie: adminCookie },
+  });
+  assert.equal(farmerQueue.response.status, 403);
+  assert.equal(adminQueue.response.status, 200);
+  const application = adminQueue.body.applications.find((item) => item.email === credentials.email);
+  assert.ok(application);
+
+  const document = await request(`/api/admin/vet-applications/${application.id}/document`, {
+    headers: { cookie: adminCookie },
+  });
+  assert.equal(document.response.status, 200);
+  assert.equal(document.response.headers.get('content-type'), 'application/pdf');
+  assert.match(document.body, /Qualification evidence/);
+
+  const approved = await request(`/api/admin/vet-applications/${application.id}/review`, {
+    method: 'POST',
+    headers: { cookie: adminCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ status: 'approved' }),
+  });
+  assert.equal(approved.response.status, 200);
+
+  const approvedLogin = await request('/api/auth/login', {
+    method: 'POST',
+    unauthenticated: true,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: credentials.email, password: credentials.password }),
+  });
+  assert.equal(approvedLogin.response.status, 200);
+  assert.equal(approvedLogin.body.user.role, 'veterinarian');
+  assert.equal(approvedLogin.body.user.vetStatus, 'approved');
+  assert.equal(approvedLogin.response.headers.get('set-cookie').includes('connect_session='), true);
+
+  const vetFarmerAction = await request('/api/requests', {
+    method: 'POST',
+    headers: {
+      cookie: approvedLogin.response.headers.get('set-cookie').split(';', 1)[0],
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(VALID_REQUEST),
+  });
+  assert.equal(vetFarmerAction.response.status, 403);
+
+  const removedDocument = await request(`/api/admin/vet-applications/${application.id}/document`, {
+    headers: { cookie: adminCookie },
+  });
+  assert.equal(removedDocument.response.status, 404);
+});
+
+test('rejected veterinarian applications cannot sign in and invalid documents are rejected', async () => {
+  const invalidDocument = await request('/api/auth/register', {
+    method: 'POST',
+    unauthenticated: true,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      fullName: 'Invalid Document Vet',
+      email: `vet-invalid-${Date.now()}@example.test`,
+      phone: '0788123461',
+      district: 'Gakenke',
+      password: 'secure-vet-passphrase-2026',
+      role: 'veterinarian',
+      documentMime: 'application/pdf',
+      documentData: Buffer.from('not a PDF').toString('base64'),
+    }),
+  });
+  assert.equal(invalidDocument.response.status, 400);
+  assert.match(invalidDocument.body.error, /valid PDF, JPEG or PNG/);
+
+  const credentials = {
+    fullName: 'Rejected Veterinarian',
+    email: `vet-rejected-${Date.now()}@example.test`,
+    phone: '0788123462',
+    district: 'Musanze',
+    password: 'secure-vet-passphrase-2026',
+    role: 'veterinarian',
+    documentMime: 'image/jpeg',
+    documentData: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'),
+  };
+  const submitted = await request('/api/auth/register', {
+    method: 'POST',
+    unauthenticated: true,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(credentials),
+  });
+  assert.equal(submitted.response.status, 202);
+  const application = (await request('/api/admin/vet-applications', {
+    headers: { cookie: adminCookie },
+  })).body.applications.find((item) => item.email === credentials.email);
+  const rejected = await request(`/api/admin/vet-applications/${application.id}/review`, {
+    method: 'POST',
+    headers: { cookie: adminCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ status: 'rejected' }),
+  });
+  assert.equal(rejected.response.status, 200);
+  const login = await request('/api/auth/login', {
+    method: 'POST',
+    unauthenticated: true,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: credentials.email, password: credentials.password }),
+  });
+  assert.equal(login.response.status, 403);
+  assert.match(login.body.error, /not approved/);
 });
 
 test('metrics are emitted in Prometheus text format', async () => {
@@ -279,6 +438,9 @@ test('web app and service worker are served', async () => {
   assert.equal(page.response.status, 200);
   assert.match(page.body, /Design and Implement a Digital Platform to Connect Farmers and Veterinarians in Rwanda/);
   assert.match(page.body, /Create account/);
+  assert.match(page.body, /name="role"/);
+  assert.match(page.body, /Supporting qualification document/);
+  assert.match(page.body, /id="admin-view"/);
   assert.match(page.body, /data-page="dashboard"/);
   assert.match(page.body, /New care request/);
   assert.doesNotMatch(page.body, /art-cow|story-art/);

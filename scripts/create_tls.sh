@@ -25,5 +25,5 @@ openssl x509 -req -in "$CERT_DIR/server.csr" -CA "$CERT_DIR/ca.pem" \
     -days 365 -sha256 -extfile "$CERT_DIR/server.ext"
 rm "$CERT_DIR/server.csr" "$CERT_DIR/server.ext" "$CERT_DIR/ca.srl"
 chmod 0600 "$CERT_DIR/"*-key.pem
-chmod 0644 "$CERT_DIR/ca.pem" "$CERT_DIR/server-cert.pem" "$CERT_DIR/server-key.pem"
+chmod 0644 "$CERT_DIR/ca.pem" "$CERT_DIR/server-cert.pem"
 printf 'Created a private local CA and MySQL TLS certificate in %s\n' "$CERT_DIR"

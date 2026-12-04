@@ -46,7 +46,8 @@ function publicUser(user) {
     email: user.email,
     phone: user.phone,
     district: user.district,
-    role: 'farmer',
+    role: user.role || 'farmer',
+    vetStatus: user.vetStatus || null,
     createdAt: user.createdAt,
   };
 }
@@ -82,6 +83,16 @@ function validateCredentials(value, registration = false) {
   }
   if (typeof value.district !== 'string' || !/^[\p{L} .'-]{2,80}$/u.test(value.district.trim())) {
     return 'Choose a valid district';
+  }
+  const role = value.role || 'farmer';
+  if (!['farmer', 'veterinarian'].includes(role)) return 'Choose farmer or veterinarian';
+  if (role === 'veterinarian') {
+    if (!['application/pdf', 'image/jpeg', 'image/png'].includes(value.documentMime)) {
+      return 'Upload a PDF, JPEG or PNG supporting document';
+    }
+    if (typeof value.documentData !== 'string' || value.documentData.length < 1) {
+      return 'A supporting document is required for veterinarian registration';
+    }
   }
   return null;
 }

@@ -23,6 +23,8 @@ umask 077
     printf 'MYSQL_PASSWORD=%s\n' "$(openssl rand -hex 24)"
     printf 'MYSQL_ROOT_PASSWORD=%s\n' "$(openssl rand -hex 24)"
     printf 'VET_API_TOKEN=%s\n' "$(openssl rand -hex 32)"
+    printf 'ADMIN_EMAIL=\n'
+    printf 'ADMIN_PASSWORD=\n'
     printf 'PORT=3000\n'
 } > "$ENV_FILE"
 

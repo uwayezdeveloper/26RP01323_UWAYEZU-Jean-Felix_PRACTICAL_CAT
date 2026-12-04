@@ -18,7 +18,7 @@ Farmer browser / offline service worker
        MySQL 8.4 + PVC
 ```
 
-The API uses Node.js built-ins and `mysql2`. Passwords are stored as salted scrypt hashes; opaque session tokens are stored as SHA-256 hashes and delivered in HttpOnly, SameSite cookies. Sessions and account data persist in either store, and authenticated request records are scoped to their farmer account. Public registration only creates farmer accounts; veterinarian updates still require the `x-api-token` header. Without `DATABASE_URL`, the app uses a private JSON file store for local functional tests. Docker Compose and Kubernetes use MySQL. The MySQL port is not published to the host.
+The API uses Node.js built-ins and `mysql2`. Passwords are stored as salted scrypt hashes; opaque session tokens are stored as SHA-256 hashes and delivered in HttpOnly, SameSite cookies. Farmers can register and sign in immediately. Veterinarian applicants must upload a PDF, JPEG, or PNG qualification document (maximum 2 MiB); an administrator reviews it before the account can sign in. Documents are private and removed after the decision. Administrator credentials are configured only through private `ADMIN_EMAIL` and `ADMIN_PASSWORD` environment variables; the password must be at least 16 characters, and public registration cannot create administrators. Without `DATABASE_URL`, the app uses a private JSON file store for local functional tests. Docker Compose and Kubernetes use MySQL. The MySQL port is not published to the host.
 
 ## Local development and functional tests
 
@@ -27,7 +27,7 @@ npm install
 npm test
 ```
 
-The 16 tests cover temporary file-backed state and the isolated `connect_test` database; neither test target uses production application data. Local port 3000 may already be in use; run the file-backed app on another port:
+The 18 tests cover temporary file-backed state and the isolated `connect_test` database, including veterinarian document review and role restrictions; neither test target uses production application data. Local port 3000 may already be in use; run the file-backed app on another port:
 
 ```bash
 PORT=3001 node src/server.js
@@ -43,11 +43,12 @@ curl -sS 'http://127.0.0.1:3001/api/vets?district=Gakenke'
 
 ## Docker Compose with MySQL
 
-Generate private local credentials, build the image, and start the application and database:
+Generate private local credentials, configure a strong administrator password in `.env`, build the image, and start the application and database:
 
 ```bash
 ./scripts/create_env.sh
 ./scripts/create_tls.sh
+# Edit the private .env file and set ADMIN_EMAIL and a unique ADMIN_PASSWORD of at least 16 characters.
 docker compose up --build -d
 docker compose ps
 curl -sS http://127.0.0.1:8080/health
@@ -95,7 +96,7 @@ curl -sS -X PATCH http://127.0.0.1:8080/api/requests/REQUEST_UUID \
 
 Other endpoints: `GET /api/vets?district=Gakenke`, authenticated `GET /api/me/requests` and `GET /api/requests`, authenticated `POST /api/sync`, `GET /api/stats`, and `GET /metrics`.
 
-The browser app provides farmer registration and sign-in; the corresponding endpoints are `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, and `GET /api/me`. Farmer-only dashboard data is available from `GET /api/me/requests`. Accounts are always created with the farmer role; role selection is not exposed during public registration.
+The browser app provides farmer and veterinarian registration and sign-in; the corresponding endpoints are `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, and `GET /api/me`. Veterinarian applications are reviewed through the administrator-only `GET /api/admin/vet-applications`, `GET /api/admin/vet-applications/:id/document`, and `POST /api/admin/vet-applications/:id/review` endpoints. Farmer-only dashboard data is available from `GET /api/me/requests`. Administrator accounts are bootstrapped from private environment configuration and cannot be created through public registration.
 
 ## Linux and networking practice
 

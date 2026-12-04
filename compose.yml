@@ -46,6 +46,8 @@ services:
       PORT: "3000"
       DB_POOL_SIZE: "5"
       DB_CA_PATH: /run/secrets/mysql-ca.pem
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       DATABASE_URL: mysql://${MYSQL_USER:-connect_app}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@db:3306/${MYSQL_DATABASE:-connect}
       VET_API_TOKEN: ${VET_API_TOKEN:?Set VET_API_TOKEN in .env}
     volumes:

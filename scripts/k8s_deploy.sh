@@ -39,6 +39,8 @@ kubectl -n connect create secret generic connect-secret \
     --from-literal=MYSQL_PASSWORD="$MYSQL_PASSWORD" \
     --from-literal=MYSQL_ROOT_PASSWORD="$MYSQL_ROOT_PASSWORD" \
     --from-literal=VET_API_TOKEN="$VET_API_TOKEN" \
+    --from-literal=ADMIN_EMAIL="${ADMIN_EMAIL:-}" \
+    --from-literal=ADMIN_PASSWORD="${ADMIN_PASSWORD:-}" \
     --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n connect create secret generic connect-db-tls \
     --from-file=ca.pem=local-secrets/ca.pem \
@@ -46,8 +48,8 @@ kubectl -n connect create secret generic connect-db-tls \
     --from-file=server-key.pem=local-secrets/server-key.pem \
     --dry-run=client -o yaml | kubectl apply -f -
 
-docker build -t rwanda-connect:1.0.0 .
-minikube image load rwanda-connect:1.0.0 -p connect
+docker build -t uwayezerdeveloper/veterinary-connect:latest .
+minikube image load uwayezerdeveloper/veterinary-connect:latest -p connect
 kubectl apply -f k8s/03-mysql.yaml
 kubectl -n connect rollout status statefulset/connect-mysql --timeout=300s
 kubectl apply -f k8s/04-deployment.yaml

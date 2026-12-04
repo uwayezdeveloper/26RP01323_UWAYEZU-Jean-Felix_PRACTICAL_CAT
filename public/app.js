@@ -2,8 +2,13 @@
 
 const authView = document.querySelector('#auth-view');
 const dashboardView = document.querySelector('#dashboard-view');
+const adminView = document.querySelector('#admin-view');
+const veterinarianView = document.querySelector('#veterinarian-view');
 const loginForm = document.querySelector('#login-form');
 const registerForm = document.querySelector('#register-form');
+const registerRole = document.querySelector('#register-role');
+const vetDocumentField = document.querySelector('#vet-document-field');
+const vetDocumentInput = document.querySelector('#vet-document');
 const authMessage = document.querySelector('#auth-message');
 const requestForm = document.querySelector('#request-form');
 const requestMessage = document.querySelector('#form-message');
@@ -56,7 +61,8 @@ async function api(path, options = {}) {
   } catch {
     throw new Error('The server returned an unreadable response. Please try again.');
   }
-  if (response.status === 401 && ['/api/me/requests', '/api/requests', '/api/sync'].includes(path)) {
+  if (response.status === 401
+    && (['/api/me/requests', '/api/requests', '/api/sync'].includes(path) || path.startsWith('/api/admin/'))) {
     showAuth();
     authMessage.textContent = 'Your session has expired. Please sign in again.';
   }
@@ -74,9 +80,17 @@ function switchAuthMode(mode) {
   registerForm.hidden = signingIn;
   document.querySelector('#auth-title').textContent = signingIn ? 'Good to see you again' : 'Start with Connect';
   document.querySelector('#auth-subtitle').textContent = signingIn
-    ? 'Sign in to check on your animals and reach your veterinary team.'
-    : 'Create your farmer account to get trusted local veterinary support.';
+    ? 'Sign in to access your Farmer & Vet Connect workspace.'
+    : 'Create a farmer account or apply for veterinarian access.';
   authMessage.textContent = '';
+}
+
+function updateRegistrationRole() {
+  const isVeterinarian = registerRole.value === 'veterinarian';
+  vetDocumentField.hidden = !isVeterinarian;
+  vetDocumentInput.required = isVeterinarian;
+  registerForm.querySelector('button[type="submit"] span:first-child').textContent =
+    isVeterinarian ? 'Submit for approval' : 'Create my account';
 }
 
 function setUserDetails(user) {
@@ -97,6 +111,28 @@ function setUserDetails(user) {
 
 function openDashboard(user) {
   currentUser = user;
+  authView.hidden = true;
+  dashboardView.hidden = true;
+  adminView.hidden = true;
+  veterinarianView.hidden = true;
+  if (user.role === 'admin') {
+    sessionStorage.removeItem(OFFLINE_USER_KEY);
+    requestCache = [];
+    document.querySelector('#admin-name').textContent = user.fullName;
+    adminView.hidden = false;
+    loadVetApplications();
+    return;
+  }
+  if (user.role === 'veterinarian') {
+    sessionStorage.removeItem(OFFLINE_USER_KEY);
+    requestCache = [];
+    document.querySelector('#veterinarian-welcome').textContent = `Welcome, ${user.fullName}`;
+    document.querySelector('#veterinarian-email').textContent = user.email;
+    document.querySelector('#veterinarian-phone').textContent = user.phone;
+    document.querySelector('#veterinarian-district').textContent = user.district;
+    veterinarianView.hidden = false;
+    return;
+  }
   sessionStorage.setItem(OFFLINE_USER_KEY, JSON.stringify(user));
   try {
     const cached = JSON.parse(sessionStorage.getItem(requestsCacheKey(user.id)) || '[]');
@@ -105,7 +141,6 @@ function openDashboard(user) {
     requestCache = [];
   }
   setUserDetails(user);
-  authView.hidden = true;
   dashboardView.hidden = false;
   setSection('dashboard');
   queueWrite(queueRead());
@@ -124,6 +159,8 @@ function showAuth() {
   currentUser = null;
   requestCache = [];
   dashboardView.hidden = true;
+  adminView.hidden = true;
+  veterinarianView.hidden = true;
   authView.hidden = false;
   switchAuthMode('login');
 }
@@ -309,6 +346,54 @@ async function loadVets() {
   }
 }
 
+async function loadVetApplications() {
+  const list = document.querySelector('#vet-applications-list');
+  const message = document.querySelector('#admin-message');
+  list.replaceChildren();
+  try {
+    const body = await api('/api/admin/vet-applications');
+    if (body.applications.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'inline-status';
+      empty.textContent = 'There are no veterinarian applications awaiting review.';
+      list.append(empty);
+      return;
+    }
+    for (const application of body.applications) {
+      const card = document.createElement('article');
+      card.className = 'review-card';
+      const details = document.createElement('div');
+      const name = document.createElement('h2');
+      name.textContent = application.fullName;
+      const contact = document.createElement('p');
+      contact.textContent = `${application.email} · ${application.phone} · ${application.district}`;
+      const submitted = document.createElement('p');
+      submitted.textContent = `Submitted ${formatDate(application.submittedAt)}`;
+      const documentLink = document.createElement('a');
+      documentLink.className = 'vet-document-link';
+      documentLink.href = `/api/admin/vet-applications/${encodeURIComponent(application.id)}/document`;
+      documentLink.textContent = 'Download supporting document';
+      details.append(name, contact, submitted, documentLink);
+
+      const actions = document.createElement('div');
+      actions.className = 'review-actions';
+      for (const status of ['approved', 'rejected']) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = status === 'approved' ? 'button button-primary' : 'button button-danger';
+        button.dataset.reviewUser = application.id;
+        button.dataset.reviewStatus = status;
+        button.textContent = status === 'approved' ? 'Approve' : 'Reject';
+        actions.append(button);
+      }
+      card.append(details, actions);
+      list.append(card);
+    }
+  } catch (error) {
+    message.textContent = `Applications could not be loaded: ${error.message}`;
+  }
+}
+
 function makeRequest(formData) {
   return {
     clientId: crypto.randomUUID(),
@@ -350,6 +435,8 @@ async function syncQueue() {
 
 document.querySelector('#login-tab').addEventListener('click', () => switchAuthMode('login'));
 document.querySelector('#register-tab').addEventListener('click', () => switchAuthMode('register'));
+registerRole.addEventListener('change', updateRegistrationRole);
+updateRegistrationRole();
 
 loginForm.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -382,6 +469,18 @@ registerForm.addEventListener('submit', async (event) => {
   submit.disabled = true;
   authMessage.textContent = 'Creating your account…';
   try {
+    const role = data.get('role');
+    let documentData;
+    if (role === 'veterinarian') {
+      const file = vetDocumentInput.files[0];
+      if (!file) throw new Error('Choose a supporting qualification document');
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = '';
+      for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+      }
+      documentData = btoa(binary);
+    }
     const result = await api('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify({
@@ -390,9 +489,20 @@ registerForm.addEventListener('submit', async (event) => {
         phone: data.get('phone'),
         district: data.get('district'),
         password: data.get('password'),
+        role,
+        ...(role === 'veterinarian' ? {
+          documentMime: vetDocumentInput.files[0].type,
+          documentData,
+        } : {}),
       }),
     });
     registerForm.reset();
+    updateRegistrationRole();
+    if (result.pendingReview) {
+      switchAuthMode('login');
+      authMessage.textContent = result.message;
+      return;
+    }
     openDashboard(result.user);
   } catch (error) {
     authMessage.textContent = error.message;
@@ -429,7 +539,7 @@ requestForm.addEventListener('submit', async (event) => {
   }
 });
 
-document.querySelector('#logout-button').addEventListener('click', async () => {
+async function signOut() {
   try {
     await api('/api/auth/logout', { method: 'POST' });
     if (currentUser) sessionStorage.removeItem(requestsCacheKey(currentUser.id));
@@ -437,6 +547,28 @@ document.querySelector('#logout-button').addEventListener('click', async () => {
     showAuth();
   } catch (error) {
     authMessage.textContent = `You could not be signed out: ${error.message}`;
+  }
+}
+
+document.querySelector('#logout-button').addEventListener('click', signOut);
+for (const button of document.querySelectorAll('[data-signout]')) button.addEventListener('click', signOut);
+
+document.querySelector('#vet-applications-list').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-review-status]');
+  if (!button) return;
+  button.disabled = true;
+  const message = document.querySelector('#admin-message');
+  message.textContent = 'Saving review decision…';
+  try {
+    await api(`/api/admin/vet-applications/${encodeURIComponent(button.dataset.reviewUser)}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ status: button.dataset.reviewStatus }),
+    });
+    message.textContent = `Application ${button.dataset.reviewStatus}.`;
+    await loadVetApplications();
+  } catch (error) {
+    message.textContent = `Review could not be saved: ${error.message}`;
+    button.disabled = false;
   }
 });
 

@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE = 'connect-static-v3';
+const CACHE = 'connect-static-v4';
 const STATIC_FILES = ['/', '/app.js', '/style.css', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {

@@ -27,6 +27,8 @@ class FileStore {
     }
     this.state.users ||= [];
     this.state.sessions ||= [];
+    this.state.vetApplications ||= [];
+    for (const user of this.state.users) user.role ||= 'farmer';
     for (const request of this.state.requests) request.userId ||= null;
   }
 
@@ -117,8 +119,26 @@ class FileStore {
         error.code = 'EMAIL_EXISTS';
         throw error;
       }
-      const created = { ...user, id: randomUUID(), createdAt: new Date().toISOString() };
+      const { documentData, documentMime, ...userFields } = user;
+      const created = {
+        ...userFields,
+        role: user.role || 'farmer',
+        vetStatus: user.role === 'veterinarian' ? 'pending' : null,
+        id: randomUUID(),
+        createdAt: new Date().toISOString(),
+      };
       this.state.users.push(created);
+      if (user.role === 'veterinarian') {
+        this.state.vetApplications.push({
+          userId: created.id,
+          status: 'pending',
+          documentMime,
+          documentData: Buffer.from(documentData, 'base64').toString('base64'),
+          submittedAt: created.createdAt,
+          reviewedAt: null,
+          reviewedBy: null,
+        });
+      }
       await this.persist();
       return { ...created };
     });
@@ -126,7 +146,53 @@ class FileStore {
 
   async findUserByEmail(email) {
     const user = this.state.users.find((item) => item.email === email);
-    return user ? { ...user } : null;
+    if (!user) return null;
+    const application = this.state.vetApplications.find((item) => item.userId === user.id);
+    return { ...user, vetStatus: application?.status || null };
+  }
+
+  async listVetApplications() {
+    return this.state.vetApplications
+      .filter((application) => application.status === 'pending')
+      .map((application) => {
+        const user = this.state.users.find((item) => item.id === application.userId);
+        return user ? {
+          id: user.id,
+          fullName: user.fullName,
+          email: user.email,
+          phone: user.phone,
+          district: user.district,
+          status: application.status,
+          submittedAt: application.submittedAt,
+        } : null;
+      })
+      .filter(Boolean);
+  }
+
+  async getVetApplicationDocument(userId) {
+    const application = this.state.vetApplications.find(
+      (item) => item.userId === userId && item.status === 'pending' && item.documentData,
+    );
+    if (!application) return null;
+    return {
+      mimeType: application.documentMime,
+      data: Buffer.from(application.documentData, 'base64'),
+    };
+  }
+
+  async reviewVetApplication(userId, adminId, status) {
+    return this.serialize(async () => {
+      const application = this.state.vetApplications.find(
+        (item) => item.userId === userId && item.status === 'pending',
+      );
+      if (!application) return false;
+      application.status = status;
+      application.documentData = null;
+      application.reviewedAt = new Date().toISOString();
+      application.reviewedBy = adminId;
+      await this.persist();
+      return true;
+    });
   }
 
   async createSession(tokenHash, userId, expiresAt) {
@@ -144,7 +210,7 @@ class FileStore {
     );
     if (!session) return null;
     const user = this.state.users.find((item) => item.id === session.userId);
-    return user ? { ...user } : null;
+    return user ? this.findUserByEmail(user.email) : null;
   }
 
   async deleteSession(tokenHash) {
@@ -215,6 +281,15 @@ class MysqlStore {
     const schema = await fs.readFile(path.join(__dirname, '..', 'db', 'schema.sql'), 'utf8');
     for (const statement of schema.split(/;\s*(?:\n|$)/).filter((item) => item.trim())) {
       await this.pool.query(statement);
+    }
+    const [roleColumns] = await this.pool.execute(
+      `SELECT COUNT(*) AS count FROM information_schema.columns
+       WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'account_role'`,
+    );
+    if (Number(roleColumns[0].count) === 0) {
+      await this.pool.query(
+        "ALTER TABLE users ADD COLUMN account_role ENUM('farmer', 'veterinarian', 'admin') NOT NULL DEFAULT 'farmer' AFTER password_hash",
+      );
     }
     const [columns] = await this.pool.execute(
       `SELECT COUNT(*) AS count FROM information_schema.columns
@@ -341,33 +416,76 @@ class MysqlStore {
 
   async createUser(user) {
     const id = randomUUID();
+    const role = user.role || 'farmer';
+    const connection = await this.pool.getConnection();
     try {
-      await this.pool.execute(
-        `INSERT INTO users (id, full_name, email, phone, district, password_hash)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [id, user.fullName, user.email, user.phone, user.district, user.passwordHash],
+      await connection.beginTransaction();
+      await connection.execute(
+        `INSERT INTO users (id, full_name, email, phone, district, password_hash, account_role)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [id, user.fullName, user.email, user.phone, user.district, user.passwordHash, role],
       );
+      if (role === 'veterinarian') {
+        await connection.execute(
+          `INSERT INTO vet_applications (user_id, document_mime, document_data)
+           VALUES (?, ?, ?)`,
+          [id, user.documentMime, Buffer.from(user.documentData, 'base64')],
+        );
+      }
+      await connection.commit();
     } catch (error) {
+      await connection.rollback();
       if (error.code === 'ER_DUP_ENTRY') {
         const duplicate = new Error('An account with this email already exists');
         duplicate.code = 'EMAIL_EXISTS';
         throw duplicate;
       }
       throw error;
+    } finally {
+      connection.release();
     }
-    const [rows] = await this.pool.execute(
-      'SELECT id, full_name AS fullName, email, phone, district, password_hash AS passwordHash, created_at AS createdAt FROM users WHERE id = ?',
-      [id],
-    );
-    return rows[0];
+    return this.findUserByEmail(user.email);
   }
 
   async findUserByEmail(email) {
     const [rows] = await this.pool.execute(
-      'SELECT id, full_name AS fullName, email, phone, district, password_hash AS passwordHash, created_at AS createdAt FROM users WHERE email = ?',
+      `SELECT u.id, u.full_name AS fullName, u.email, u.phone, u.district,
+              u.password_hash AS passwordHash, u.account_role AS role, va.status AS vetStatus,
+              u.created_at AS createdAt
+       FROM users u LEFT JOIN vet_applications va ON va.user_id = u.id
+       WHERE u.email = ?`,
       [email],
     );
     return rows[0] || null;
+  }
+
+  async listVetApplications() {
+    const [rows] = await this.pool.execute(
+      `SELECT u.id, u.full_name AS fullName, u.email, u.phone, u.district,
+              va.status, va.submitted_at AS submittedAt
+       FROM vet_applications va JOIN users u ON u.id = va.user_id
+       WHERE va.status = 'pending' ORDER BY va.submitted_at`,
+    );
+    return rows;
+  }
+
+  async getVetApplicationDocument(userId) {
+    const [rows] = await this.pool.execute(
+      `SELECT document_mime AS mimeType, document_data AS data
+       FROM vet_applications WHERE user_id = ? AND status = 'pending' AND document_data IS NOT NULL`,
+      [userId],
+    );
+    return rows[0] || null;
+  }
+
+  async reviewVetApplication(userId, adminId, status) {
+    const [result] = await this.pool.execute(
+      `UPDATE vet_applications
+       SET status = ?, document_data = NULL, reviewed_at = CURRENT_TIMESTAMP, reviewed_by = ?
+       WHERE user_id = ? AND status = 'pending' AND document_data IS NOT NULL`,
+      [status, adminId, userId],
+    );
+    return result.affectedRows === 1;
   }
 
   async createSession(tokenHash, userId, expiresAt) {
@@ -380,8 +498,10 @@ class MysqlStore {
 
   async findSession(tokenHash) {
     const [rows] = await this.pool.execute(
-      `SELECT u.id, u.full_name AS fullName, u.email, u.phone, u.district, u.created_at AS createdAt
+      `SELECT u.id, u.full_name AS fullName, u.email, u.phone, u.district,
+              u.account_role AS role, va.status AS vetStatus, u.created_at AS createdAt
        FROM user_sessions s JOIN users u ON u.id = s.user_id
+       LEFT JOIN vet_applications va ON va.user_id = u.id
        WHERE s.token_hash = ? AND s.expires_at > CURRENT_TIMESTAMP(3)`,
       [tokenHash],
     );
@@ -419,7 +539,10 @@ class MysqlStore {
 
   async resetForTests() {
     if (!/_test$/i.test(this.databaseName)) throw new Error('Refusing to reset a database not suffixed with _test');
-    await this.pool.query('TRUNCATE TABLE requests');
+    await this.pool.query('DELETE FROM requests');
+    await this.pool.query('DELETE FROM vet_applications');
+    await this.pool.query('DELETE FROM user_sessions');
+    await this.pool.query('DELETE FROM users');
   }
 
   async close() {

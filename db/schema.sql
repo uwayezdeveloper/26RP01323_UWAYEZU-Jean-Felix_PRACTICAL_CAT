@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS users (
   phone VARCHAR(20) NOT NULL,
   district VARCHAR(80) NOT NULL,
   password_hash VARCHAR(160) NOT NULL,
+  account_role ENUM('farmer', 'veterinarian', 'admin') NOT NULL DEFAULT 'farmer',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_users_email (email)
 ) ENGINE=InnoDB;
@@ -16,6 +17,19 @@ CREATE TABLE IF NOT EXISTS user_sessions (
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_user_sessions_expiry (expires_at),
   CONSTRAINT fk_sessions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS vet_applications (
+  user_id CHAR(36) NOT NULL PRIMARY KEY,
+  status ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
+  document_mime ENUM('application/pdf', 'image/jpeg', 'image/png') NOT NULL,
+  document_data MEDIUMBLOB NULL,
+  submitted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  reviewed_at DATETIME NULL,
+  reviewed_by CHAR(36) NULL,
+  INDEX idx_vet_applications_status_submitted (status, submitted_at),
+  CONSTRAINT fk_vet_application_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_vet_application_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS vets (

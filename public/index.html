@@ -36,7 +36,7 @@
           </div>
           <p class="eyebrow">WELCOME TO FARMER &amp; VET CONNECT</p>
           <h2 id="auth-title">Good to see you again</h2>
-          <p class="auth-subtitle" id="auth-subtitle">Sign in to check on your animals and reach your veterinary team.</p>
+          <p class="auth-subtitle" id="auth-subtitle">Sign in to access your Farmer &amp; Vet Connect workspace.</p>
 
           <div class="auth-tabs" role="tablist" aria-label="Account access">
             <button type="button" class="auth-tab is-active" id="login-tab" role="tab" aria-selected="true" aria-controls="login-form">Sign in</button>
@@ -61,6 +61,12 @@
             <label>Full name
               <input name="fullName" autocomplete="name" placeholder="Your full name" required minlength="2" maxlength="120">
             </label>
+            <label>Account type
+              <select name="role" id="register-role" required>
+                <option value="farmer">Farmer</option>
+                <option value="veterinarian">Veterinarian</option>
+              </select>
+            </label>
             <label>Email address
               <input name="email" type="email" autocomplete="email" placeholder="you@example.com" required maxlength="254">
             </label>
@@ -73,6 +79,10 @@
                 <option>Gakenke</option><option>Musanze</option><option>Burera</option>
               </select>
             </label>
+            <label id="vet-document-field" hidden>Supporting qualification document
+              <input name="supportingDocument" id="vet-document" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png">
+              <span class="field-hint">PDF, JPEG or PNG; maximum 2 MB. An administrator must approve your application before you can sign in.</span>
+            </label>
             <label>Create password
               <input name="password" type="password" autocomplete="new-password" placeholder="At least 10 characters" required minlength="10" maxlength="128">
             </label>
@@ -84,6 +94,45 @@
         <p class="auth-copyright">© 2026 Farmer &amp; Vet Connect <span>·</span> Rwanda</p>
       </section>
     </main>
+
+    <div id="admin-view" class="role-view" hidden>
+      <header class="role-header">
+        <a class="brand" href="/" aria-label="Farmer and Vet Connect home">
+          <span class="brand-mark" aria-hidden="true">C</span>
+          <span>Farmer &amp; Vet <span class="brand-country">Connect</span></span>
+        </a>
+        <div class="role-header-actions"><span id="admin-name">Administrator</span><button class="button button-secondary" type="button" data-signout>Sign out</button></div>
+      </header>
+      <main class="role-main">
+        <div class="page-heading">
+          <div><p class="eyebrow">ACCOUNT GOVERNANCE</p><h1>Veterinarian applications</h1><p class="page-description">Review supporting documents and approve or reject veterinarian access.</p></div>
+        </div>
+        <p id="admin-message" class="form-message" role="status" aria-live="polite"></p>
+        <div id="vet-applications-list" class="review-list"></div>
+      </main>
+    </div>
+
+    <div id="veterinarian-view" class="role-view" hidden>
+      <header class="role-header">
+        <a class="brand" href="/" aria-label="Farmer and Vet Connect home">
+          <span class="brand-mark" aria-hidden="true">C</span>
+          <span>Farmer &amp; Vet <span class="brand-country">Connect</span></span>
+        </a>
+        <button class="button button-secondary" type="button" data-signout>Sign out</button>
+      </header>
+      <main class="role-main">
+        <section class="content-card veterinarian-welcome">
+          <p class="eyebrow">VETERINARIAN WORKSPACE</p>
+          <h1 id="veterinarian-welcome">Welcome</h1>
+          <p>Your veterinarian account is approved and active.</p>
+          <div class="account-details">
+            <div><span>EMAIL ADDRESS</span><strong id="veterinarian-email"></strong></div>
+            <div><span>PHONE NUMBER</span><strong id="veterinarian-phone"></strong></div>
+            <div><span>DISTRICT</span><strong id="veterinarian-district"></strong></div>
+          </div>
+        </section>
+      </main>
+    </div>
 
     <div id="dashboard-view" class="app-shell" hidden>
       <aside class="sidebar" id="sidebar">

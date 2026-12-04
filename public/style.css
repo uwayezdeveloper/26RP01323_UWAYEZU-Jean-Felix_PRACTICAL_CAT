@@ -283,3 +283,26 @@ a { color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+.role-view { min-height: 100vh; background: var(--page); }
+.role-header { display: flex; align-items: center; justify-content: space-between; min-height: 70px; padding: 12px clamp(20px, 5vw, 64px); border-bottom: 1px solid #e9e6ed; background: #fff; }
+.role-header-actions { display: flex; align-items: center; gap: 16px; color: #514b59; font-size: 11px; }
+.role-main { width: min(1050px, 100%); margin: 0 auto; padding: 38px 28px; }
+.review-list { display: grid; gap: 13px; }
+.review-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: center; padding: 20px; border: 1px solid #eae7ed; border-radius: 9px; background: #fff; }
+.review-card h2 { margin: 0; color: #443c4d; font-family: Georgia, serif; font-size: 18px; font-weight: 500; }
+.review-card p { margin: 5px 0 0; color: #89838f; font-size: 11px; }
+.review-card .vet-document-link { display: inline-block; margin-top: 12px; color: #504d9b; font-size: 11px; font-weight: 650; }
+.review-actions { display: flex; gap: 8px; }
+.review-actions .button { min-height: 36px; }
+.button-danger { border-color: #eadbdf; color: #8c4d59; background: #fbf5f6; }
+.veterinarian-welcome { max-width: 760px; margin: 22px auto; padding: 30px; }
+.veterinarian-welcome h1 { margin: 0; color: #332c3d; font-family: Georgia, "Times New Roman", serif; font-size: 30px; font-weight: 500; }
+.veterinarian-welcome > p:not(.eyebrow) { color: #89838f; font-size: 12px; }
+@media (max-width: 600px) {
+  .role-header { gap: 12px; }
+  .role-header .brand { font-size: 15px; }
+  .role-header-actions { gap: 8px; }
+  .role-main { padding: 25px 16px; }
+  .review-card { grid-template-columns: 1fr; }
+  .review-actions { flex-wrap: wrap; }
+}
