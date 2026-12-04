@@ -57,6 +57,16 @@ curl -sS http://127.0.0.1:8080/ready
 
 The web endpoint is bound to loopback (`127.0.0.1:8080`). MySQL has no published host port and the application/data services use the private `connect-net` bridge. The named MySQL volume persists across normal container restarts. Do not use `docker compose down -v` unless you intentionally want to erase the database volume.
 
+## Automatic Docker Hub image publishing
+
+The GitHub Actions workflow runs tests for pushes and pull requests. After tests pass on `main`, it builds and publishes `uwayezdeveloper/veterinary-connect:latest` and a commit-SHA tag to Docker Hub. To enable publishing, add repository Actions secrets named `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` under **Settings → Secrets and variables → Actions**. Set the username to `uwayezdeveloper` and use a Docker Hub access token with write permission; do not put credentials in the repository or workflow file. The published image can be pulled with:
+
+```bash
+docker pull uwayezdeveloper/veterinary-connect:latest
+```
+
+Kubernetes pulls and runs this container image; Kubernetes manifests and cluster resources are not stored in Docker Hub. After the image is published, a Kubernetes cluster can use the image reference in `k8s/04-deployment.yaml`.
+
 Run the same suite against the isolated `connect_test` database:
 
 ```bash
