@@ -59,7 +59,7 @@ The web endpoint is bound to loopback (`127.0.0.1:8080`). MySQL has no published
 
 ## Automatic Docker Hub image publishing
 
-The GitHub Actions workflow runs tests for pushes and pull requests. After tests pass on `main`, it builds and publishes `uwayezdeveloper/veterinary-connect:latest` and a commit-SHA tag to Docker Hub. To enable publishing, add repository Actions secrets named `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` under **Settings → Secrets and variables → Actions**. Set the username to `uwayezdeveloper` and use a Docker Hub access token with write permission; do not put credentials in the repository or workflow file. The published image can be pulled with:
+The GitHub Actions workflow runs tests for pushes and pull requests. After tests pass on `main`, it builds and publishes `uwayezdeveloper/veterinary-connect:latest` and a commit-SHA tag to Docker Hub. If either Docker Hub credential is missing, CI warns and skips publishing. To enable publishing, add repository Actions secrets named `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` under **Settings → Secrets and variables → Actions**. Set the username to `uwayezdeveloper` and use a Docker Hub access token with write permission; do not put credentials in the repository or workflow file. The published image can be pulled with:
 
 ```bash
 docker pull uwayezdeveloper/veterinary-connect:latest
