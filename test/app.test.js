@@ -5,8 +5,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { randomBytes } = require('node:crypto');
 const { createServer } = require('../src/server');
 const { createFileStore, createMysqlStore } = require('../src/store');
+const { createPasswordHash, hashSessionToken } = require('../src/auth');
 
 const VALID_REQUEST = {
   farmerName: 'Mukamana Alice',
@@ -21,6 +23,7 @@ let server;
 let base;
 let directory;
 let store;
+let farmerCookie;
 
 before(async () => {
   if (process.env.TEST_MYSQL_REQUIRED && !process.env.TEST_DATABASE_URL) {
@@ -38,6 +41,16 @@ before(async () => {
   server = createServer({ store, token: 'test-vet-token' });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
+  const farmer = await store.createUser({
+    fullName: 'Mukamana Alice',
+    email: `api-test-${Date.now()}@example.test`,
+    phone: '0788123456',
+    district: 'Gakenke',
+    passwordHash: await createPasswordHash('test-only-password'),
+  });
+  const token = randomBytes(32).toString('base64url');
+  await store.createSession(hashSessionToken(token), farmer.id, Date.now() + 60_000);
+  farmerCookie = `connect_session=${token}`;
 });
 
 after(async () => {
@@ -46,8 +59,15 @@ after(async () => {
   if (directory) await fs.rm(directory, { recursive: true, force: true });
 });
 
-async function request(pathname, options) {
-  const response = await fetch(`${base}${pathname}`, options);
+async function request(pathname, options = {}) {
+  const { unauthenticated, ...requestOptions } = options;
+  const response = await fetch(`${base}${pathname}`, {
+    ...requestOptions,
+    headers: {
+      ...(!unauthenticated ? { cookie: farmerCookie } : {}),
+      ...requestOptions.headers,
+    },
+  });
   const body = response.headers.get('content-type')?.includes('application/json')
     ? await response.json()
     : await response.text();
@@ -85,10 +105,10 @@ test('valid farmer request is assigned to an available local veterinarian', asyn
 
 test('invalid request fields are rejected', async () => {
   const { response, body } = await request('/api/requests', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...VALID_REQUEST, phone: 'bad' }),
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...VALID_REQUEST, symptoms: '' }),
   });
   assert.equal(response.status, 400);
-  assert.match(body.error, /phone/);
+  assert.match(body.error, /symptoms/);
 });
 
 test('offline sync is idempotent for a client UUID', async () => {
@@ -100,7 +120,7 @@ test('offline sync is idempotent for a client UUID', async () => {
   assert.equal(first.body.synced, 1);
   assert.equal(second.body.synced, 0);
   assert.equal(second.body.duplicates, 1);
-  assert.equal((await request('/api/requests?phone=0788123456')).body.requests.filter((item) => item.clientId === input.clientId).length, 1);
+  assert.equal((await store.listRequests('0788123456')).filter((item) => item.clientId === input.clientId).length, 1);
 });
 
 test('veterinarian updates require a token and accept valid statuses', async () => {
@@ -117,6 +137,136 @@ test('veterinarian updates require a token and accept valid statuses', async () 
   assert.equal(accepted.body.status, 'resolved');
 });
 
+test('care records cannot be read or submitted without a farmer session', async () => {
+  const lookup = await request('/api/requests?phone=0788123456', { unauthenticated: true });
+  const submission = await request('/api/requests', {
+    unauthenticated: true,
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(VALID_REQUEST),
+  });
+  const offlineSync = await request('/api/sync', {
+    unauthenticated: true,
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ requests: [{ ...VALID_REQUEST, clientId: '98193f84-89de-4867-aedf-88072f34ed6c' }] }),
+  });
+  assert.equal(lookup.response.status, 401);
+  assert.equal(submission.response.status, 401);
+  assert.equal(offlineSync.response.status, 401);
+});
+
+test('offline request IDs cannot expose another farmer account', async () => {
+  const clientId = 'c0d42b21-7d7a-42e5-99ae-2892d5aee4fd';
+  const requestBody = { ...VALID_REQUEST, clientId };
+  const first = await request('/api/sync', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requests: [requestBody] }),
+  });
+  assert.equal(first.response.status, 200);
+
+  const registered = await request('/api/auth/register', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      fullName: 'Another Farmer',
+      email: `another.${Date.now()}@example.test`,
+      phone: '0788123457',
+      district: 'Gakenke',
+      password: 'secure-passphrase-2026',
+    }),
+  });
+  const otherCookie = registered.response.headers.get('set-cookie').split(';', 1)[0];
+  const crossAccount = await request('/api/sync', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: otherCookie },
+    body: JSON.stringify({ requests: [requestBody] }),
+  });
+  assert.equal(registered.response.status, 201);
+  assert.equal(crossAccount.response.status, 409);
+  assert.doesNotMatch(JSON.stringify(crossAccount.body), /Mukamana Alice/);
+});
+
+test('farmers can create accounts, sign in, and sign out with private sessions', async () => {
+  const credentials = {
+    fullName: 'Mukamana Alice',
+    email: `Alice.${Date.now()}@Example.com`,
+    phone: '0788123456',
+    district: 'Gakenke',
+    password: 'secure-passphrase-2026',
+  };
+  const created = await request('/api/auth/register', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(credentials),
+  });
+  assert.equal(created.response.status, 201);
+  assert.equal(created.body.user.email, credentials.email.toLowerCase());
+  assert.equal(Object.hasOwn(created.body.user, 'passwordHash'), false);
+  const cookie = created.response.headers.get('set-cookie').split(';', 1)[0];
+  assert.match(created.response.headers.get('set-cookie'), /HttpOnly/);
+  assert.match(created.response.headers.get('set-cookie'), /SameSite=Lax/);
+  assert.equal((await request('/api/me', { headers: { cookie } })).body.user.id, created.body.user.id);
+
+  const denied = await request('/api/me/requests', { unauthenticated: true });
+  assert.equal(denied.response.status, 401);
+  const submitted = await request('/api/requests', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie },
+    body: JSON.stringify({ ...VALID_REQUEST, farmerName: 'Changed Name', phone: '0788999999', district: 'Musanze' }),
+  });
+  assert.equal(submitted.response.status, 201);
+  assert.equal(submitted.body.request.farmerName, credentials.fullName);
+  assert.equal(submitted.body.request.phone, credentials.phone);
+  assert.equal(submitted.body.request.district, credentials.district);
+
+  const ownRequests = await request('/api/me/requests', { headers: { cookie } });
+  assert.equal(ownRequests.response.status, 200);
+  assert.equal(ownRequests.body.requests.length, 1);
+  assert.equal(ownRequests.body.requests[0].id, submitted.body.request.id);
+
+  const logout = await request('/api/auth/logout', { method: 'POST', headers: { cookie } });
+  assert.equal(logout.response.status, 200);
+  assert.equal((await request('/api/me', { headers: { cookie } })).body.user, null);
+
+  const signedIn = await request('/api/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: credentials.email, password: credentials.password, rememberMe: false }),
+  });
+  assert.equal(signedIn.response.status, 200);
+  assert.match(signedIn.response.headers.get('set-cookie'), /Max-Age=86400/);
+  const badPassword = await request('/api/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: credentials.email, password: 'incorrect-password' }),
+  });
+  assert.equal(badPassword.response.status, 401);
+  assert.equal(badPassword.body.error, 'Invalid email or password');
+});
+
+test('account registration rejects weak passwords and duplicate email addresses', async () => {
+  const credentials = {
+    fullName: 'Mukamana Alice',
+    email: `duplicate.${Date.now()}@example.com`,
+    phone: '0788123456',
+    district: 'Gakenke',
+    password: 'short',
+  };
+  const weak = await request('/api/auth/register', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(credentials),
+  });
+  assert.equal(weak.response.status, 400);
+  assert.match(weak.body.error, /10 characters/);
+
+  const valid = { ...credentials, password: 'long-enough-password' };
+  const first = await request('/api/auth/register', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(valid),
+  });
+  const duplicate = await request('/api/auth/register', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(valid),
+  });
+  assert.equal(first.response.status, 201);
+  assert.equal(duplicate.response.status, 409);
+});
+
 test('metrics are emitted in Prometheus text format', async () => {
   const { response, body } = await request('/metrics');
   assert.equal(response.status, 200);
@@ -127,7 +277,9 @@ test('web app and service worker are served', async () => {
   const page = await request('/');
   const worker = await request('/sw.js');
   assert.equal(page.response.status, 200);
-  assert.match(page.body, /Veterinary help/);
+  assert.match(page.body, /Create account/);
+  assert.match(page.body, /data-page="dashboard"/);
+  assert.match(page.body, /New care request/);
   assert.equal(worker.response.status, 200);
   assert.match(worker.body, /addEventListener/);
 });

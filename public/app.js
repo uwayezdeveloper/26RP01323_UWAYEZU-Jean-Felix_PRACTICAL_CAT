@@ -1,15 +1,32 @@
 'use strict';
 
-const form = document.querySelector('#request-form');
-const message = document.querySelector('#form-message');
+const authView = document.querySelector('#auth-view');
+const dashboardView = document.querySelector('#dashboard-view');
+const loginForm = document.querySelector('#login-form');
+const registerForm = document.querySelector('#register-form');
+const authMessage = document.querySelector('#auth-message');
+const requestForm = document.querySelector('#request-form');
+const requestMessage = document.querySelector('#form-message');
 const networkStatus = document.querySelector('#network-status');
-const lookupForm = document.querySelector('#lookup-form');
-const requestList = document.querySelector('#request-list');
-const QUEUE_KEY = 'connect-offline-queue-v1';
+const requestNavCount = document.querySelector('#request-nav-count');
+const mobileMenu = document.querySelector('#mobile-menu');
+const sidebar = document.querySelector('#sidebar');
+const sidebarScrim = document.querySelector('#sidebar-scrim');
+const OFFLINE_USER_KEY = 'connect-offline-user-v1';
+let currentUser = null;
+let requestCache = [];
+
+function queueKey() {
+  return `connect-offline-queue-v2:${currentUser.id}`;
+}
+
+function requestsCacheKey(userId) {
+  return `connect-offline-requests-v1:${userId}`;
+}
 
 function queueRead() {
   try {
-    const value = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
+    const value = JSON.parse(localStorage.getItem(queueKey()) || '[]');
     return Array.isArray(value) ? value : [];
   } catch {
     return [];
@@ -17,18 +34,287 @@ function queueRead() {
 }
 
 function queueWrite(queue) {
-  localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+  localStorage.setItem(queueKey(), JSON.stringify(queue));
   networkStatus.textContent = navigator.onLine
-    ? `Online · ${queue.length} queued`
-    : `Offline · ${queue.length} queued`;
+    ? `Online${queue.length ? ` · ${queue.length} queued` : ''}`
+    : `Offline${queue.length ? ` · ${queue.length} saved` : ''}`;
+  document.querySelector('.connection-pill').classList.toggle('is-offline', !navigator.onLine);
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    credentials: 'same-origin',
+    ...options,
+    headers: {
+      ...(options.body ? { 'content-type': 'application/json' } : {}),
+      ...options.headers,
+    },
+  });
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error('The server returned an unreadable response. Please try again.');
+  }
+  if (response.status === 401 && ['/api/me/requests', '/api/requests', '/api/sync'].includes(path)) {
+    showAuth();
+    authMessage.textContent = 'Your session has expired. Please sign in again.';
+  }
+  if (!response.ok) throw new Error(body.error || 'The request could not be completed.');
+  return body;
+}
+
+function switchAuthMode(mode) {
+  const signingIn = mode === 'login';
+  document.querySelector('#login-tab').classList.toggle('is-active', signingIn);
+  document.querySelector('#login-tab').setAttribute('aria-selected', String(signingIn));
+  document.querySelector('#register-tab').classList.toggle('is-active', !signingIn);
+  document.querySelector('#register-tab').setAttribute('aria-selected', String(!signingIn));
+  loginForm.hidden = !signingIn;
+  registerForm.hidden = signingIn;
+  document.querySelector('#auth-title').textContent = signingIn ? 'Good to see you again' : 'Start with Connect';
+  document.querySelector('#auth-subtitle').textContent = signingIn
+    ? 'Sign in to check on your animals and reach your veterinary team.'
+    : 'Create your farmer account to get trusted local veterinary support.';
+  authMessage.textContent = '';
+}
+
+function setUserDetails(user) {
+  const firstName = user.fullName.trim().split(/\s+/)[0];
+  const initials = user.fullName.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
+  document.querySelector('#sidebar-name').textContent = user.fullName;
+  document.querySelector('#sidebar-avatar').textContent = initials;
+  document.querySelector('#topbar-avatar').textContent = initials;
+  document.querySelector('#topbar-name').textContent = user.fullName;
+  document.querySelector('#topbar-district').textContent = user.district;
+  document.querySelector('#welcome-heading').textContent = `Welcome back, ${firstName}`;
+  document.querySelector('#account-avatar').textContent = initials;
+  document.querySelector('#account-name').textContent = user.fullName;
+  document.querySelector('#account-email').textContent = user.email;
+  document.querySelector('#account-phone').textContent = user.phone;
+  document.querySelector('#account-district').textContent = user.district;
+}
+
+function openDashboard(user) {
+  currentUser = user;
+  sessionStorage.setItem(OFFLINE_USER_KEY, JSON.stringify(user));
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(requestsCacheKey(user.id)) || '[]');
+    requestCache = Array.isArray(cached) ? cached : [];
+  } catch {
+    requestCache = [];
+  }
+  setUserDetails(user);
+  authView.hidden = true;
+  dashboardView.hidden = false;
+  setSection('dashboard');
+  queueWrite(queueRead());
+  loadDashboard().catch((error) => {
+    const notice = document.querySelector('#dashboard-message');
+    notice.textContent = navigator.onLine
+      ? `Your dashboard could not be refreshed: ${error.message}`
+      : 'You are offline. Showing the last synced requests; new care requests will sync when your connection returns.';
+    notice.hidden = false;
+  });
+  syncQueue();
+}
+
+function showAuth() {
+  sessionStorage.removeItem(OFFLINE_USER_KEY);
+  currentUser = null;
+  requestCache = [];
+  dashboardView.hidden = true;
+  authView.hidden = false;
+  switchAuthMode('login');
+}
+
+function setSection(section) {
+  const labels = {
+    dashboard: 'Overview',
+    'new-request': 'New care request',
+    requests: 'My requests',
+    vets: 'Vet network',
+    account: 'Account settings',
+  };
+  if (!labels[section]) return;
+  for (const page of document.querySelectorAll('[data-page]')) {
+    const active = page.dataset.page === section;
+    page.hidden = !active;
+    page.classList.toggle('is-visible', active);
+  }
+  for (const item of document.querySelectorAll('.nav-item[data-section]')) {
+    item.classList.toggle('is-active', item.dataset.section === section);
+  }
+  document.querySelector('#breadcrumb-current').textContent = labels[section];
+  sidebar.classList.remove('is-open');
+  sidebarScrim.hidden = true;
+  mobileMenu.setAttribute('aria-expanded', 'false');
+  if (section === 'requests' || section === 'dashboard') renderRequests();
+  if (section === 'vets') loadVets();
+}
+
+function formatDate(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Date unavailable';
+  return new Intl.DateTimeFormat('en-RW', { dateStyle: 'medium' }).format(date);
+}
+
+function statusLabel(status) {
+  return ({
+    assigned: 'Awaiting care',
+    in_progress: 'In progress',
+    resolved: 'Resolved',
+    cancelled: 'Cancelled',
+  })[status] || status.replaceAll('_', ' ');
+}
+
+function makeRequestCard(request) {
+  const card = document.createElement('article');
+  card.className = 'request-row';
+  const animal = document.createElement('div');
+  animal.className = 'request-animal-icon';
+  animal.textContent = request.animalType === 'Cow' ? '◉' : '✦';
+  const details = document.createElement('div');
+  details.className = 'request-row-details';
+  const title = document.createElement('strong');
+  title.textContent = `${request.animalType} · ${request.district}`;
+  const description = document.createElement('span');
+  description.textContent = request.symptoms;
+  const vet = document.createElement('small');
+  vet.textContent = `Veterinarian: ${request.assignedVetName || 'being assigned'} · ${formatDate(request.receivedAt)}`;
+  details.append(title, description, vet);
+  const meta = document.createElement('div');
+  meta.className = 'request-row-meta';
+  const status = document.createElement('span');
+  status.className = `status-badge status-${request.status}`;
+  status.textContent = statusLabel(request.status);
+  const urgency = document.createElement('small');
+  urgency.className = `urgency-label urgency-${request.urgency}`;
+  urgency.textContent = `${request.urgency} priority`;
+  meta.append(status, urgency);
+  card.append(animal, details, meta);
+  if (request.vetAdvice) {
+    const advice = document.createElement('p');
+    advice.className = 'vet-advice';
+    advice.textContent = `Vet update: ${request.vetAdvice}`;
+    card.append(advice);
+  }
+  return card;
+}
+
+function renderRequests() {
+  const query = document.querySelector('#dashboard-search').value.trim().toLowerCase();
+  const filtered = requestCache.filter((request) => [
+    request.animalType,
+    request.district,
+    request.status,
+    request.symptoms,
+    request.assignedVetName,
+  ].some((value) => String(value || '').toLowerCase().includes(query)));
+
+  const recent = document.querySelector('#recent-list');
+  const all = document.querySelector('#all-requests-list');
+  recent.replaceChildren();
+  all.replaceChildren();
+  document.querySelector('#all-request-count').textContent = `${filtered.length} ${filtered.length === 1 ? 'record' : 'records'}`;
+  requestNavCount.textContent = String(requestCache.length);
+
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    const icon = document.createElement('span');
+    icon.className = 'empty-icon';
+    icon.textContent = query ? '⌕' : '♡';
+    const title = document.createElement('strong');
+    title.textContent = query ? 'No matching requests' : 'Your care journey starts here';
+    const description = document.createElement('span');
+    description.textContent = query
+      ? 'Try another search term or clear your search.'
+      : 'Submit a request and your latest updates will appear here.';
+    empty.append(icon, title, description);
+    if (!query) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'button button-secondary';
+      button.dataset.section = 'new-request';
+      button.textContent = 'Request veterinary care';
+      empty.append(button);
+    }
+    recent.append(empty.cloneNode(true));
+    all.append(empty);
+  } else {
+    for (const request of filtered.slice(0, 4)) recent.append(makeRequestCard(request));
+    for (const request of filtered) all.append(makeRequestCard(request));
+  }
+
+  const count = requestCache.length;
+  const open = requestCache.filter((request) => request.status === 'assigned').length;
+  const inProgress = requestCache.filter((request) => request.status === 'in_progress').length;
+  const resolved = requestCache.filter((request) => request.status === 'resolved').length;
+  document.querySelector('#stat-total').textContent = String(count);
+  document.querySelector('#stat-open').textContent = String(open);
+  document.querySelector('#stat-progress').textContent = String(inProgress);
+  document.querySelector('#stat-resolved').textContent = String(resolved);
+}
+
+async function loadDashboard() {
+  const body = await api('/api/me/requests');
+  requestCache = body.requests;
+  sessionStorage.setItem(requestsCacheKey(currentUser.id), JSON.stringify(requestCache));
+  const notice = document.querySelector('#dashboard-message');
+  notice.hidden = true;
+  notice.textContent = '';
+  renderRequests();
+}
+
+async function loadVets() {
+  const list = document.querySelector('#vet-list');
+  list.replaceChildren();
+  const loading = document.createElement('p');
+  loading.className = 'inline-status';
+  loading.textContent = 'Loading veterinarians…';
+  list.append(loading);
+  try {
+    const body = await api(`/api/vets?district=${encodeURIComponent(currentUser.district)}`);
+    list.replaceChildren();
+    if (body.vets.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'inline-status';
+      empty.textContent = 'No active veterinarians are listed in this district yet.';
+      list.append(empty);
+      return;
+    }
+    for (const vet of body.vets) {
+      const card = document.createElement('article');
+      card.className = 'vet-card';
+      const icon = document.createElement('span');
+      icon.className = 'vet-avatar';
+      icon.textContent = vet.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
+      const name = document.createElement('h3');
+      name.textContent = vet.name;
+      const district = document.createElement('p');
+      district.textContent = vet.district;
+      const phone = document.createElement('a');
+      phone.href = `tel:${vet.phone}`;
+      phone.textContent = vet.phone;
+      card.append(icon, name, district, phone);
+      list.append(card);
+    }
+  } catch (error) {
+    list.replaceChildren();
+    const failure = document.createElement('p');
+    failure.className = 'inline-status';
+    failure.textContent = `Veterinarians could not be loaded: ${error.message}`;
+    list.append(failure);
+  }
 }
 
 function makeRequest(formData) {
   return {
     clientId: crypto.randomUUID(),
-    farmerName: formData.get('farmerName').trim(),
-    phone: formData.get('phone').trim(),
-    district: formData.get('district'),
+    farmerName: currentUser.fullName,
+    phone: currentUser.phone,
+    district: currentUser.district,
     animalType: formData.get('animalType'),
     urgency: formData.get('urgency'),
     symptoms: formData.get('symptoms').trim(),
@@ -36,88 +322,145 @@ function makeRequest(formData) {
 }
 
 async function submitRequest(request) {
-  if (!navigator.onLine) throw new Error('offline');
-  const response = await fetch('/api/sync', {
+  return api('/api/sync', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ requests: [request] }),
   });
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error || 'Request could not be sent');
-  return body;
 }
 
 async function syncQueue() {
-  if (!navigator.onLine) return;
+  if (!currentUser || !navigator.onLine) return;
   const queue = queueRead();
   if (queue.length === 0) {
     queueWrite(queue);
     return;
   }
   try {
-    const response = await fetch('/api/sync', {
+    const result = await api('/api/sync', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ requests: queue }),
     });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error || 'Sync failed');
     queueWrite([]);
-    message.textContent = `Synced ${body.synced} offline request(s); ${body.duplicates} already received.`;
+    requestMessage.textContent = `Synced ${result.synced} saved request(s); ${result.duplicates} were already received.`;
+    await loadDashboard();
   } catch (error) {
-    message.textContent = `Sync will retry: ${error.message}`;
+    requestMessage.textContent = `Saved requests will retry when you are online: ${error.message}`;
   }
 }
 
-function escapeText(value) {
-  const element = document.createElement('span');
-  element.textContent = value;
-  return element.innerHTML;
-}
+document.querySelector('#login-tab').addEventListener('click', () => switchAuthMode('login'));
+document.querySelector('#register-tab').addEventListener('click', () => switchAuthMode('register'));
 
-form.addEventListener('submit', async (event) => {
+loginForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  const request = makeRequest(new FormData(form));
+  const data = new FormData(loginForm);
+  const submit = loginForm.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  authMessage.textContent = 'Signing in…';
   try {
+    const result = await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: data.get('email'),
+        password: data.get('password'),
+        rememberMe: data.get('rememberMe') === 'on',
+      }),
+    });
+    loginForm.reset();
+    openDashboard(result.user);
+  } catch (error) {
+    authMessage.textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+registerForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const data = new FormData(registerForm);
+  const submit = registerForm.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  authMessage.textContent = 'Creating your account…';
+  try {
+    const result = await api('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        fullName: data.get('fullName'),
+        email: data.get('email'),
+        phone: data.get('phone'),
+        district: data.get('district'),
+        password: data.get('password'),
+      }),
+    });
+    registerForm.reset();
+    openDashboard(result.user);
+  } catch (error) {
+    authMessage.textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+requestForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const request = makeRequest(new FormData(requestForm));
+  const submit = requestForm.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  try {
+    if (!navigator.onLine) throw new Error('offline');
     const result = await submitRequest(request);
-    message.textContent = result.duplicate
-      ? `This request was already received and assigned to ${result.request.assignedVetName}.`
-      : `Request sent and assigned to ${result.request.assignedVetName}.`;
-    form.reset();
+    requestMessage.textContent = result.duplicates
+      ? `This request was already received and assigned to ${result.requests[0].assignedVetName}.`
+      : `Request sent and assigned to ${result.requests[0].assignedVetName}.`;
+    requestForm.reset();
+    await loadDashboard();
   } catch (error) {
     if (error.message === 'offline') {
       const queue = queueRead();
       queue.push(request);
       queueWrite(queue);
-      message.textContent = 'You are offline. The request is saved on this phone and will sync when online.';
-      form.reset();
+      requestMessage.textContent = 'You are offline. Your request is saved on this device and will sync when online.';
+      requestForm.reset();
     } else {
-      message.textContent = error.message;
+      requestMessage.textContent = error.message;
     }
+  } finally {
+    submit.disabled = false;
   }
 });
 
-lookupForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const phone = new FormData(lookupForm).get('phone').trim();
-  requestList.replaceChildren();
+document.querySelector('#logout-button').addEventListener('click', async () => {
   try {
-    const response = await fetch(`/api/requests?phone=${encodeURIComponent(phone)}`);
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error || 'Could not load requests');
-    for (const request of body.requests) {
-      const item = document.createElement('li');
-      item.innerHTML = `<strong>${escapeText(request.animalType)} · ${escapeText(request.status)}</strong><br>${escapeText(request.district)} · Vet: ${escapeText(request.assignedVetName || 'pending')}<br>${escapeText(request.vetAdvice || request.symptoms)}`;
-      requestList.append(item);
-    }
-    if (body.requests.length === 0) requestList.textContent = 'No requests found for that phone number.';
+    await api('/api/auth/logout', { method: 'POST' });
+    if (currentUser) sessionStorage.removeItem(requestsCacheKey(currentUser.id));
+    requestCache = [];
+    showAuth();
   } catch (error) {
-    requestList.textContent = error.message;
+    authMessage.textContent = `You could not be signed out: ${error.message}`;
   }
+});
+
+document.addEventListener('click', (event) => {
+  const trigger = event.target.closest('[data-section]');
+  if (trigger) setSection(trigger.dataset.section);
+});
+
+document.querySelector('#dashboard-search').addEventListener('input', renderRequests);
+mobileMenu.addEventListener('click', () => {
+  const open = !sidebar.classList.contains('is-open');
+  sidebar.classList.toggle('is-open', open);
+  sidebarScrim.hidden = !open;
+  mobileMenu.setAttribute('aria-expanded', String(open));
+});
+sidebarScrim.addEventListener('click', () => setSection(document.querySelector('[data-page].is-visible')?.dataset.page || 'dashboard'));
+
+document.addEventListener('submit', (event) => {
+  if (event.target === loginForm || event.target === registerForm || event.target === requestForm) return;
+  event.preventDefault();
 });
 
 function updateNetworkStatus() {
-  queueWrite(queueRead());
+  if (currentUser) queueWrite(queueRead());
 }
 
 window.addEventListener('online', () => {
@@ -125,11 +468,31 @@ window.addEventListener('online', () => {
   syncQueue();
 });
 window.addEventListener('offline', updateNetworkStatus);
-updateNetworkStatus();
-syncQueue();
+
+api('/api/me')
+  .then((result) => {
+    if (result.user) openDashboard(result.user);
+    else showAuth();
+  })
+  .catch((error) => {
+    let cachedUser;
+    if (!navigator.onLine) {
+      try {
+        cachedUser = JSON.parse(sessionStorage.getItem(OFFLINE_USER_KEY) || 'null');
+      } catch {
+        cachedUser = null;
+      }
+    }
+    if (cachedUser && typeof cachedUser.id === 'string' && typeof cachedUser.fullName === 'string') {
+      openDashboard(cachedUser);
+    } else {
+      showAuth();
+      authMessage.textContent = `Connect could not check your account: ${error.message}`;
+    }
+  });
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch((error) => {
-    message.textContent = `Offline app setup failed: ${error.message}`;
+    console.error('Offline app setup failed:', error);
   });
 }

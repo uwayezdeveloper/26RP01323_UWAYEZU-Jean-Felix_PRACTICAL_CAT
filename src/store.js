@@ -25,6 +25,9 @@ class FileStore {
       this.state = { vets: seedVets.map((vet, index) => ({ id: index + 1, ...vet })), requests: [] };
       await this.persist();
     }
+    this.state.users ||= [];
+    this.state.sessions ||= [];
+    for (const request of this.state.requests) request.userId ||= null;
   }
 
   async persist() {
@@ -50,7 +53,14 @@ class FileStore {
     return this.serialize(async () => {
       if (input.clientId) {
         const existing = this.state.requests.find((item) => item.clientId === input.clientId);
-        if (existing) return { request: { ...existing }, duplicate: true };
+        if (existing) {
+          if ((existing.userId || null) !== (input.userId || null)) {
+            const error = new Error('clientId is already associated with another account');
+            error.code = 'CLIENT_ID_CONFLICT';
+            throw error;
+          }
+          return { request: { ...existing }, duplicate: true };
+        }
       }
 
       const candidates = this.state.vets.filter(
@@ -69,6 +79,7 @@ class FileStore {
       const request = {
         id: randomUUID(),
         clientId: input.clientId || null,
+        userId: input.userId || null,
         farmerName: input.farmerName,
         phone: input.phone,
         district: vet.district,
@@ -90,6 +101,58 @@ class FileStore {
   async listRequests(phone) {
     const matches = this.state.requests.filter((item) => !phone || item.phone === phone);
     return matches.map((item) => ({ ...item }));
+  }
+
+  async listUserRequests(userId) {
+    return this.state.requests
+      .filter((item) => item.userId === userId)
+      .sort((left, right) => right.receivedAt.localeCompare(left.receivedAt))
+      .map((item) => ({ ...item }));
+  }
+
+  async createUser(user) {
+    return this.serialize(async () => {
+      if (this.state.users.some((item) => item.email === user.email)) {
+        const error = new Error('An account with this email already exists');
+        error.code = 'EMAIL_EXISTS';
+        throw error;
+      }
+      const created = { ...user, id: randomUUID(), createdAt: new Date().toISOString() };
+      this.state.users.push(created);
+      await this.persist();
+      return { ...created };
+    });
+  }
+
+  async findUserByEmail(email) {
+    const user = this.state.users.find((item) => item.email === email);
+    return user ? { ...user } : null;
+  }
+
+  async createSession(tokenHash, userId, expiresAt) {
+    return this.serialize(async () => {
+      const expiry = new Date(expiresAt).toISOString();
+      this.state.sessions = this.state.sessions.filter((session) => session.expiresAt > new Date().toISOString());
+      this.state.sessions.push({ tokenHash, userId, expiresAt: expiry });
+      await this.persist();
+    });
+  }
+
+  async findSession(tokenHash) {
+    const session = this.state.sessions.find(
+      (item) => item.tokenHash === tokenHash && item.expiresAt > new Date().toISOString(),
+    );
+    if (!session) return null;
+    const user = this.state.users.find((item) => item.id === session.userId);
+    return user ? { ...user } : null;
+  }
+
+  async deleteSession(tokenHash) {
+    return this.serialize(async () => {
+      const previousLength = this.state.sessions.length;
+      this.state.sessions = this.state.sessions.filter((session) => session.tokenHash !== tokenHash);
+      if (this.state.sessions.length !== previousLength) await this.persist();
+    });
   }
 
   async updateRequest(id, update) {
@@ -128,6 +191,7 @@ function fromMysqlRow(row) {
     clientId: row.client_id,
     farmerName: row.farmer_name,
     phone: row.phone,
+    userId: row.user_id || null,
     district: row.district,
     animalType: row.animal_type,
     symptoms: row.symptoms,
@@ -152,6 +216,18 @@ class MysqlStore {
     for (const statement of schema.split(/;\s*(?:\n|$)/).filter((item) => item.trim())) {
       await this.pool.query(statement);
     }
+    const [columns] = await this.pool.execute(
+      `SELECT COUNT(*) AS count FROM information_schema.columns
+       WHERE table_schema = DATABASE() AND table_name = 'requests' AND column_name = 'user_id'`,
+    );
+    if (Number(columns[0].count) === 0) {
+      await this.pool.query(
+        'ALTER TABLE requests ADD COLUMN user_id CHAR(36) NULL, ADD INDEX idx_requests_user_received (user_id, received_at)',
+      );
+      await this.pool.query(
+        'ALTER TABLE requests ADD CONSTRAINT fk_requests_user FOREIGN KEY (user_id) REFERENCES users(id)',
+      );
+    }
     for (const vet of seedVets) {
       await this.pool.execute(
         'INSERT INTO vets (name, district, phone, active) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name)',
@@ -174,8 +250,9 @@ class MysqlStore {
       if (input.clientId) {
         const [existing] = await connection.execute(
           `SELECT r.*, v.name AS assigned_vet_name FROM requests r
-           LEFT JOIN vets v ON v.id = r.assigned_vet_id WHERE r.client_id = ? FOR UPDATE`,
-          [input.clientId],
+           LEFT JOIN vets v ON v.id = r.assigned_vet_id
+           WHERE r.client_id = ? AND r.user_id <=> ? FOR UPDATE`,
+          [input.clientId, input.userId || null],
         );
         if (existing.length) {
           await connection.commit();
@@ -202,14 +279,14 @@ class MysqlStore {
       const id = randomUUID();
       await connection.execute(
         `INSERT INTO requests
-         (id, client_id, farmer_name, phone, district, animal_type, symptoms, urgency, status, assigned_vet_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'assigned', ?)`,
-        [id, input.clientId || null, input.farmerName, input.phone, vet.district, input.animalType, input.symptoms, input.urgency, vet.id],
+         (id, client_id, user_id, farmer_name, phone, district, animal_type, symptoms, urgency, status, assigned_vet_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'assigned', ?)`,
+        [id, input.clientId || null, input.userId || null, input.farmerName, input.phone, vet.district, input.animalType, input.symptoms, input.urgency, vet.id],
       );
       await connection.commit();
       return {
         request: {
-          id, clientId: input.clientId || null, farmerName: input.farmerName, phone: input.phone,
+          id, clientId: input.clientId || null, userId: input.userId || null, farmerName: input.farmerName, phone: input.phone,
           district: vet.district, animalType: input.animalType, symptoms: input.symptoms,
           urgency: input.urgency, status: 'assigned', assignedVetId: vet.id,
           assignedVetName: vet.name, vetAdvice: null, receivedAt: new Date().toISOString(),
@@ -221,10 +298,16 @@ class MysqlStore {
       if (error.code === 'ER_DUP_ENTRY' && input.clientId) {
         const [existing] = await this.pool.execute(
           `SELECT r.*, v.name AS assigned_vet_name FROM requests r
-           LEFT JOIN vets v ON v.id = r.assigned_vet_id WHERE r.client_id = ?`,
-          [input.clientId],
+           LEFT JOIN vets v ON v.id = r.assigned_vet_id
+           WHERE r.client_id = ? AND r.user_id <=> ?`,
+          [input.clientId, input.userId || null],
         );
         if (existing.length) return { request: fromMysqlRow(existing[0]), duplicate: true };
+        if (error.code === 'ER_DUP_ENTRY') {
+          const conflict = new Error('clientId is already associated with another account');
+          conflict.code = 'CLIENT_ID_CONFLICT';
+          throw conflict;
+        }
       }
       throw error;
     } finally {
@@ -244,6 +327,69 @@ class MysqlStore {
          LEFT JOIN vets v ON v.id = r.assigned_vet_id ORDER BY r.received_at DESC`,
       );
     return rows.map(fromMysqlRow);
+  }
+
+  async listUserRequests(userId) {
+    const [rows] = await this.pool.execute(
+      `SELECT r.*, v.name AS assigned_vet_name FROM requests r
+       LEFT JOIN vets v ON v.id = r.assigned_vet_id
+       WHERE r.user_id = ? ORDER BY r.received_at DESC`,
+      [userId],
+    );
+    return rows.map(fromMysqlRow);
+  }
+
+  async createUser(user) {
+    const id = randomUUID();
+    try {
+      await this.pool.execute(
+        `INSERT INTO users (id, full_name, email, phone, district, password_hash)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [id, user.fullName, user.email, user.phone, user.district, user.passwordHash],
+      );
+    } catch (error) {
+      if (error.code === 'ER_DUP_ENTRY') {
+        const duplicate = new Error('An account with this email already exists');
+        duplicate.code = 'EMAIL_EXISTS';
+        throw duplicate;
+      }
+      throw error;
+    }
+    const [rows] = await this.pool.execute(
+      'SELECT id, full_name AS fullName, email, phone, district, password_hash AS passwordHash, created_at AS createdAt FROM users WHERE id = ?',
+      [id],
+    );
+    return rows[0];
+  }
+
+  async findUserByEmail(email) {
+    const [rows] = await this.pool.execute(
+      'SELECT id, full_name AS fullName, email, phone, district, password_hash AS passwordHash, created_at AS createdAt FROM users WHERE email = ?',
+      [email],
+    );
+    return rows[0] || null;
+  }
+
+  async createSession(tokenHash, userId, expiresAt) {
+    await this.pool.execute(
+      `INSERT INTO user_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)`,
+      [tokenHash, userId, new Date(expiresAt)],
+    );
+    await this.pool.execute('DELETE FROM user_sessions WHERE expires_at <= CURRENT_TIMESTAMP(3)');
+  }
+
+  async findSession(tokenHash) {
+    const [rows] = await this.pool.execute(
+      `SELECT u.id, u.full_name AS fullName, u.email, u.phone, u.district, u.created_at AS createdAt
+       FROM user_sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ? AND s.expires_at > CURRENT_TIMESTAMP(3)`,
+      [tokenHash],
+    );
+    return rows[0] || null;
+  }
+
+  async deleteSession(tokenHash) {
+    await this.pool.execute('DELETE FROM user_sessions WHERE token_hash = ?', [tokenHash]);
   }
 
   async updateRequest(id, update) {

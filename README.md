@@ -1,6 +1,6 @@
 # Rwanda Connect
 
-Rwanda Connect is a DevOps demonstration for TWITEZE IMBERE CO-OPERATIVE in Gakenke. It gives livestock farmers a mobile-friendly web app for requesting veterinary support, including an offline queue that syncs through an idempotent API when connectivity returns. New requests are assigned to the least-busy active veterinarian in the selected district.
+Rwanda Connect is a DevOps demonstration for TWITEZE IMBERE CO-OPERATIVE in Gakenke. Farmers can create an account, sign in, review a private dashboard of their care requests, find local veterinarians, and submit new livestock health requests. The mobile-friendly app queues requests offline and syncs through an idempotent API when connectivity returns. New requests are assigned to the least-busy active veterinarian in the farmer's district.
 
 This is a classroom prototype, not a medical or production service. Use fictional data only and do not expose it directly to the public internet.
 
@@ -18,7 +18,7 @@ Farmer browser / offline service worker
        MySQL 8.4 + PVC
 ```
 
-The API uses Node.js built-ins and `mysql2`. Without `DATABASE_URL`, it uses a private JSON file store for local functional tests. Docker Compose and Kubernetes use MySQL. The MySQL port is not published to the host. A veterinarian update requires the `x-api-token` header.
+The API uses Node.js built-ins and `mysql2`. Passwords are stored as salted scrypt hashes; opaque session tokens are stored as SHA-256 hashes and delivered in HttpOnly, SameSite cookies. Sessions and account data persist in either store, and authenticated request records are scoped to their farmer account. Public registration only creates farmer accounts; veterinarian updates still require the `x-api-token` header. Without `DATABASE_URL`, the app uses a private JSON file store for local functional tests. Docker Compose and Kubernetes use MySQL. The MySQL port is not published to the host.
 
 ## Local development and functional tests
 
@@ -27,7 +27,7 @@ npm install
 npm test
 ```
 
-The 12 tests use temporary file-backed state and do not change production data. Local port 3000 may already be in use; run the file-backed app on another port:
+The 16 tests cover temporary file-backed state and the isolated `connect_test` database; neither test target uses production application data. Local port 3000 may already be in use; run the file-backed app on another port:
 
 ```bash
 PORT=3001 node src/server.js
@@ -71,12 +71,17 @@ docker compose exec -T db sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "CREAT
 ## API examples
 
 ```bash
-curl -sS -X POST http://127.0.0.1:8080/api/requests \
+curl -sS -c /tmp/connect.cookies -X POST http://127.0.0.1:8080/api/auth/register \
   -H 'content-type: application/json' \
-  -d '{"farmerName":"Demo Farmer","phone":"0788000100","district":"Gakenke","animalType":"Goat","symptoms":"Coughing","urgency":"high"}'
+  -d '{"fullName":"Demo Farmer","email":"farmer@example.test","phone":"0788000100","district":"Gakenke","password":"Replace-this-password"}'
+curl -sS -b /tmp/connect.cookies -X POST http://127.0.0.1:8080/api/requests \
+  -H 'content-type: application/json' \
+  -d '{"animalType":"Goat","symptoms":"Coughing","urgency":"high"}'
 ```
 
-Vet status changes are protected by a token. Load it from the private environment file without printing it:
+Request creation, offline sync, and request listing require the farmer's session. The server associates each request with the signed-in account and takes the farmer's name, phone, and district from that profile. Vet status changes are protected by a token. Load it from the private environment file without printing it:
+
+Use an unused email address for the registration example. When the app is served behind HTTPS, set `COOKIE_SECURE=true` so browsers only send the session cookie over TLS.
 
 ```bash
 set -a
@@ -88,7 +93,9 @@ curl -sS -X PATCH http://127.0.0.1:8080/api/requests/REQUEST_UUID \
   -d '{"status":"resolved","vetAdvice":"Demo advice"}'
 ```
 
-Other endpoints: `GET /api/vets?district=Gakenke`, `GET /api/requests?phone=...`, `POST /api/sync`, `GET /api/stats`, and `GET /metrics`.
+Other endpoints: `GET /api/vets?district=Gakenke`, authenticated `GET /api/me/requests` and `GET /api/requests`, authenticated `POST /api/sync`, `GET /api/stats`, and `GET /metrics`.
+
+The browser app provides farmer registration and sign-in; the corresponding endpoints are `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, and `GET /api/me`. Farmer-only dashboard data is available from `GET /api/me/requests`. Accounts are always created with the farmer role; role selection is not exposed during public registration.
 
 ## Linux and networking practice
 

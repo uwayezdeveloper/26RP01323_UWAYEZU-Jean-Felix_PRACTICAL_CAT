@@ -5,6 +5,19 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { createFileStore, createMysqlStore } = require('./store');
+const {
+  DEFAULT_SESSION_SECONDS,
+  REMEMBERED_SESSION_SECONDS,
+  clearSessionCookie,
+  createPasswordHash,
+  hashSessionToken,
+  newSessionToken,
+  parseCookies,
+  publicUser,
+  sessionCookie,
+  validateCredentials,
+  verifyPassword,
+} = require('./auth');
 
 const VERSION = '1.0.0';
 const PORT = Number(process.env.PORT || 3000);
@@ -29,6 +42,19 @@ function sendJson(response, status, body) {
     'x-content-type-options': 'nosniff',
   });
   response.end(data);
+}
+
+function setSecurityHeaders(response) {
+  response.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
+  response.setHeader('referrer-policy', 'strict-origin-when-cross-origin');
+  response.setHeader('x-content-type-options', 'nosniff');
+  response.setHeader('x-frame-options', 'DENY');
+}
+
+async function authenticatedUser(request, store) {
+  const token = parseCookies(request.headers.cookie).get('connect_session');
+  if (!token || !/^[A-Za-z0-9_-]{40,50}$/.test(token)) return null;
+  return store.findSession(hashSessionToken(token));
 }
 
 function recordRequest(method, status) {
@@ -82,6 +108,7 @@ function createHandler({ store, token = process.env.VET_API_TOKEN, environment =
 
   return async (request, response) => {
     let status = 500;
+    setSecurityHeaders(response);
     try {
       const pathname = new URL(request.url, 'http://localhost').pathname;
       if (request.method === 'GET' && pathname === '/health') {
@@ -120,15 +147,89 @@ function createHandler({ store, token = process.env.VET_API_TOKEN, environment =
         response.end(`${lines.join('\n')}\n`);
         return;
       }
+      if (request.method === 'GET' && pathname === '/api/me') {
+        const user = await authenticatedUser(request, store);
+        status = 200;
+        return sendJson(response, status, { user: user ? publicUser(user) : null });
+      }
+      if (request.method === 'POST' && pathname === '/api/auth/register') {
+        const value = await readJson(request);
+        const validationError = validateCredentials(value, true);
+        if (validationError) {
+          status = 400;
+          return sendJson(response, status, { error: validationError });
+        }
+        let user;
+        try {
+          user = await store.createUser({
+            fullName: value.fullName.trim(),
+            email: value.email.trim().toLowerCase(),
+            phone: value.phone.trim(),
+            district: value.district.trim(),
+            passwordHash: await createPasswordHash(value.password),
+          });
+        } catch (error) {
+          if (error.code !== 'EMAIL_EXISTS') throw error;
+          status = 409;
+          return sendJson(response, status, { error: error.message });
+        }
+        const token = newSessionToken();
+        const sessionSeconds = REMEMBERED_SESSION_SECONDS;
+        await store.createSession(hashSessionToken(token), user.id, Date.now() + sessionSeconds * 1000);
+        response.setHeader('set-cookie', sessionCookie(token, sessionSeconds));
+        status = 201;
+        return sendJson(response, status, { user: publicUser(user) });
+      }
+      if (request.method === 'POST' && pathname === '/api/auth/login') {
+        const value = await readJson(request);
+        const validationError = validateCredentials(value);
+        if (validationError) {
+          status = 400;
+          return sendJson(response, status, { error: validationError });
+        }
+        const user = await store.findUserByEmail(value.email.trim().toLowerCase());
+        if (!user || !(await verifyPassword(value.password, user.passwordHash))) {
+          status = 401;
+          return sendJson(response, status, { error: 'Invalid email or password' });
+        }
+        const token = newSessionToken();
+        const sessionSeconds = value.rememberMe === true ? REMEMBERED_SESSION_SECONDS : DEFAULT_SESSION_SECONDS;
+        await store.createSession(hashSessionToken(token), user.id, Date.now() + sessionSeconds * 1000);
+        response.setHeader('set-cookie', sessionCookie(token, sessionSeconds));
+        status = 200;
+        return sendJson(response, status, { user: publicUser(user) });
+      }
+      if (request.method === 'POST' && pathname === '/api/auth/logout') {
+        const token = parseCookies(request.headers.cookie).get('connect_session');
+        if (token && /^[A-Za-z0-9_-]{40,50}$/.test(token)) {
+          await store.deleteSession(hashSessionToken(token));
+        }
+        response.setHeader('set-cookie', clearSessionCookie());
+        status = 200;
+        return sendJson(response, status, { loggedOut: true });
+      }
+      if (request.method === 'GET' && pathname === '/api/me/requests') {
+        const user = await authenticatedUser(request, store);
+        if (!user) {
+          status = 401;
+          return sendJson(response, status, { error: 'Sign in to view your requests' });
+        }
+        status = 200;
+        return sendJson(response, status, { requests: await store.listUserRequests(user.id) });
+      }
       if (request.method === 'GET' && pathname === '/api/vets') {
         const district = new URL(request.url, 'http://localhost').searchParams.get('district') || undefined;
         status = 200;
         return sendJson(response, status, { vets: await store.listVets(district) });
       }
       if (request.method === 'GET' && pathname === '/api/requests') {
-        const phone = new URL(request.url, 'http://localhost').searchParams.get('phone') || undefined;
+        const user = await authenticatedUser(request, store);
+        if (!user) {
+          status = 401;
+          return sendJson(response, status, { error: 'Sign in to view your requests' });
+        }
         status = 200;
-        return sendJson(response, status, { requests: await store.listRequests(phone) });
+        return sendJson(response, status, { requests: await store.listUserRequests(user.id) });
       }
       if (request.method === 'GET' && pathname === '/api/stats') {
         status = 200;
@@ -136,6 +237,11 @@ function createHandler({ store, token = process.env.VET_API_TOKEN, environment =
       }
       if (request.method === 'POST' && (pathname === '/api/requests' || pathname === '/api/sync')) {
         const value = await readJson(request);
+        const user = await authenticatedUser(request, store);
+        if (!user) {
+          status = 401;
+          return sendJson(response, status, { error: 'Sign in before submitting a care request' });
+        }
         const sync = pathname === '/api/sync';
         const values = sync ? (Array.isArray(value.requests) ? value.requests : [value]) : [value];
         if (values.length < 1 || values.length > 50) {
@@ -144,12 +250,26 @@ function createHandler({ store, token = process.env.VET_API_TOKEN, environment =
         }
         const results = [];
         for (const entry of values) {
-          const validationError = validateRequest(entry, sync);
+          const submitted = {
+            ...entry,
+            farmerName: user.fullName,
+            phone: user.phone,
+            district: user.district,
+            userId: user.id,
+          };
+          const validationError = validateRequest(submitted, sync);
           if (validationError) {
             status = 400;
             return sendJson(response, status, { error: validationError });
           }
-          const result = await store.createRequest(entry);
+          let result;
+          try {
+            result = await store.createRequest(submitted);
+          } catch (error) {
+            if (error.code !== 'CLIENT_ID_CONFLICT') throw error;
+            status = 409;
+            return sendJson(response, status, { error: 'This offline request ID belongs to another account' });
+          }
           if (!result) {
             status = 422;
             return sendJson(response, status, { error: `No available veterinarian in ${entry.district}` });
@@ -188,8 +308,7 @@ function createHandler({ store, token = process.env.VET_API_TOKEN, environment =
         response.writeHead(status, {
           'content-type': contentType,
           'content-length': data.length,
-          'x-content-type-options': 'nosniff',
-          'cache-control': pathname === '/sw.js' ? 'no-cache' : 'public, max-age=300',
+          'cache-control': pathname === '/sw.js' || pathname === '/' ? 'no-cache' : 'public, max-age=300',
         });
         response.end(data);
         return;
