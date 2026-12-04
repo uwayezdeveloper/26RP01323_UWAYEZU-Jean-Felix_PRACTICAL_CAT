@@ -1,6 +1,6 @@
-# Rwanda Connect
+# Design and Implement a Digital Platform to Connect Farmers and Veterinarians in Rwanda
 
-Rwanda Connect is a DevOps demonstration for TWITEZE IMBERE CO-OPERATIVE in Gakenke. Farmers can create an account, sign in, review a private dashboard of their care requests, find local veterinarians, and submit new livestock health requests. The mobile-friendly app queues requests offline and syncs through an idempotent API when connectivity returns. New requests are assigned to the least-busy active veterinarian in the farmer's district.
+Farmer & Vet Connect is a DevOps demonstration for TWITEZE IMBERE CO-OPERATIVE in Gakenke. Farmers can create an account, sign in, review a private dashboard of their care requests, find local veterinarians, and submit new livestock health requests. The mobile-friendly app queues requests offline and syncs through an idempotent API when connectivity returns. New requests are assigned to the least-busy active veterinarian in the farmer's district.
 
 This is a classroom prototype, not a medical or production service. Use fictional data only and do not expose it directly to the public internet.
 
@@ -137,7 +137,7 @@ git init -b main
 git config user.name "Jean Felix UWAYEZU"
 git config user.email "YOUR_GITHUB_EMAIL"
 git add .
-git commit -m "feat: build Rwanda Connect service and DevOps deployment"
+git commit -m "feat: build farmer and veterinarian platform"
 git switch -c develop
 git log --oneline --graph --all
 ```

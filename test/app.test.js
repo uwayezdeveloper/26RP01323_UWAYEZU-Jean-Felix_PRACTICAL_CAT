@@ -277,9 +277,11 @@ test('web app and service worker are served', async () => {
   const page = await request('/');
   const worker = await request('/sw.js');
   assert.equal(page.response.status, 200);
+  assert.match(page.body, /Design and Implement a Digital Platform to Connect Farmers and Veterinarians in Rwanda/);
   assert.match(page.body, /Create account/);
   assert.match(page.body, /data-page="dashboard"/);
   assert.match(page.body, /New care request/);
+  assert.doesNotMatch(page.body, /art-cow|story-art/);
   assert.equal(worker.response.status, 200);
   assert.match(worker.body, /addEventListener/);
 });

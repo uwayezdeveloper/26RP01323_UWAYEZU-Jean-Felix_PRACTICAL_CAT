@@ -1,9 +1,9 @@
 {
-  "name": "Connect Rwanda",
-  "short_name": "Connect",
+  "name": "Farmer & Vet Connect",
+  "short_name": "F&V Connect",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f5f4f7",
-  "theme_color": "#30283b",
-  "description": "Offline-capable livestock veterinary support requests"
+  "theme_color": "#111114",
+  "description": "A digital platform connecting farmers and veterinarians across Rwanda"
 }
